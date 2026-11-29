@@ -4,6 +4,17 @@ Eigener Druckjob-Editor für den SLS-Drucker Sintratec S2 (PA12): Teile laden, a
 
 Die App wird mit Craft Anything gebaut (Rust + egui). Dieses Repository enthält den App-Code, die Prompts, das Formatwissen und Prüfwerkzeuge.
 
+## Zwei Programme in einem
+
+Der Code in `app/` ergibt **ein** Programm, das je nach Aufruf eine von zwei Oberflächen startet:
+
+| Datei | Startet | Wofür |
+|---|---|---|
+| `S2 Druckjob-Editor.exe` (neu) | Druckjob-Editor (`app/src/editor.rs`) | STL/3MF laden, auto-ausrichten, nesten, slicen, `.amprint` exportieren |
+| `Central Launcher.exe` (alt) | Nachbau des Sintratec-Central-Launchers (`app/src/launcher.rs`) | startet und aktualisiert eine installierte Sintratec Central |
+
+Beide Dateien sind bitgleich. Steht „editor“ im Dateinamen oder wird `--editor` übergeben, startet der Editor, sonst der Launcher. Aus dem Quellcode: `cargo run --release -- --editor` für den Editor, `cargo run --release` für den Launcher.
+
 ## Starten
 
 **Variante 1, ohne Programmieren:** Unter [Releases](https://github.com/HannesHacker/sintratec-s2-editor/releases/latest) `S2 Druckjob-Editor.exe` herunterladen und doppelklicken (Windows 10/11, keine Installation). Windows SmartScreen meldet beim ersten Start evtl. „Unbekannter Herausgeber“: „Weitere Informationen“ → „Trotzdem ausführen“.
