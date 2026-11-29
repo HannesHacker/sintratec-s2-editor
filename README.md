@@ -2,10 +2,11 @@
 
 Eigener Druckjob-Editor für den SLS-Drucker Sintratec S2 (PA12): Teile laden, automatisch ausrichten, im zylindrischen Bauraum nesten und als `.amprint` exportieren, kompatibel zu Sintratec Central.
 
-Die App wird mit Craft Anything gebaut. Dieses Repository sammelt Prompts, Formatwissen und Prüfwerkzeuge.
+Die App wird mit Craft Anything gebaut (Rust + egui). Dieses Repository enthält den App-Code, die Prompts, das Formatwissen und Prüfwerkzeuge.
 
 ## Inhalt
 
+- `app/`: Rust-Quellcode der App (Druckjob-Editor und Launcher), bauen mit `cargo build --release` in `app/`
 - `prompts/`: die Prompts für Craft Anything, in Reihenfolge nummeriert
 - `docs/amprint-format.md`: Aufbau des `.amprint`-Formats
 - `tools/amprint.py`: Python-Werkzeug zum Lesen, Schreiben und Prüfen von `.amprint`
