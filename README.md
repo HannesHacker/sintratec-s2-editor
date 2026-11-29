@@ -8,18 +8,40 @@ Die App wird mit Craft Anything gebaut (Rust + egui). Dieses Repository enthält
 
 **Variante 1, ohne Programmieren:** Unter [Releases](https://github.com/HannesHacker/sintratec-s2-editor/releases/latest) `S2 Druckjob-Editor.exe` herunterladen und doppelklicken (Windows 10/11, keine Installation). Windows SmartScreen meldet beim ersten Start evtl. „Unbekannter Herausgeber“: „Weitere Informationen“ → „Trotzdem ausführen“.
 
-**Variante 2, aus dem Quellcode:**
+**Variante 2, aus dem Quellcode (Windows 10/11):**
 
-1. Rust installieren: https://rustup.rs (Standardeinstellungen, unter Windows mit den „Visual Studio Build Tools“, die der Installer anbietet)
-2. Repository klonen und starten:
+*Einmalig vorbereiten:*
 
+1. **Git installieren:** https://git-scm.com/download/win herunterladen, Installer mit den Standardeinstellungen durchklicken.
+2. **Visual Studio Build Tools installieren:** https://visualstudio.microsoft.com/de/visual-cpp-build-tools/ herunterladen, im Installer **„Desktopentwicklung mit C++“** anhaken und installieren (ca. 5 GB, Rust braucht davon den Linker).
+3. **Rust installieren:** https://rustup.rs → `rustup-init.exe` herunterladen, starten, bei der Frage `1` (Standardinstallation) und Enter drücken.
+4. Alle offenen Eingabeaufforderungen bzw. PowerShell-Fenster schließen, damit `git` und `cargo` gefunden werden.
+
+Wer `winget` hat, kann die Schritte 1–3 auch in einer PowerShell erledigen:
+
+```powershell
+winget install --id Git.Git -e
+winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install --id Rustlang.Rustup -e
 ```
+
+*Klonen und starten:*
+
+1. Startmenü → **„PowerShell“** öffnen.
+2. In einen Ordner wechseln, z. B. Dokumente, und das Repository holen:
+
+```powershell
+cd $HOME\Documents
 git clone https://github.com/HannesHacker/sintratec-s2-editor.git
-cd sintratec-s2-editor/app
+cd sintratec-s2-editor\app
 cargo run --release -- --editor
 ```
 
-Der erste Build dauert einige Minuten. Ohne `--editor` startet stattdessen der Central Launcher (braucht eine installierte Sintratec Central). Dasselbe Programm startet den Editor auch, wenn sein Dateiname „editor“ enthält.
+Der erste Build dauert einige Minuten, danach öffnet sich der Editor. Die fertige Datei liegt unter `app\target\release\central2-launcher.exe`. Kopiert man sie und benennt sie in `S2 Druckjob-Editor.exe` um, startet sie per Doppelklick direkt den Editor. Ohne `--editor` bzw. mit anderem Namen startet der Central Launcher (braucht eine installierte Sintratec Central).
+
+*Neuen Stand holen:* in `sintratec-s2-editor` per PowerShell `git pull` ausführen, dann wieder `cd app` und `cargo run --release -- --editor`.
+
+Ohne Git geht es auch: auf GitHub **Code → Download ZIP**, entpacken, PowerShell im Ordner `app` öffnen (im Explorer in die Adresszeile `powershell` tippen, Enter) und `cargo run --release -- --editor` ausführen.
 
 Bei jedem Push baut GitHub Actions die Windows-Programme automatisch. Ein neues Release entsteht mit einem Tag, z. B. `git tag v0.2.0 && git push origin v0.2.0`.
 
