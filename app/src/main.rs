@@ -213,7 +213,7 @@ fn main() -> eframe::Result {
         #[cfg(target_os = "macos")]
         {
             options.event_loop_builder = Some(Box::new(|builder| {
-                use eframe::egui_winit::winit::platform::macos::EventLoopBuilderExtMacOS;
+                use winit::platform::macos::EventLoopBuilderExtMacOS;
                 builder.with_activate_ignoring_other_apps(false);
             }));
         }
@@ -268,7 +268,7 @@ fn run_editor(screenshot: Option<PathBuf>, _files: Vec<String>) -> eframe::Resul
         #[cfg(target_os = "macos")]
         {
             options.event_loop_builder = Some(Box::new(|builder| {
-                use eframe::egui_winit::winit::platform::macos::EventLoopBuilderExtMacOS;
+                use winit::platform::macos::EventLoopBuilderExtMacOS;
                 builder.with_activate_ignoring_other_apps(false);
             }));
         }

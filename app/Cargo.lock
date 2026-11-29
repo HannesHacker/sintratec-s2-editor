@@ -585,6 +585,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sysinfo",
+ "winit",
  "zip",
 ]
 

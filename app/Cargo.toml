@@ -17,3 +17,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = 2
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Gleiche Version wie in eframe, nur für EventLoopBuilderExtMacOS (Screenshot-Modus).
+winit = { version = "0.30", default-features = false }
