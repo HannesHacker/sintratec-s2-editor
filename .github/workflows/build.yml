@@ -41,3 +41,33 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: app/dist/*.exe
+
+  build-macos:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+      - name: Bauen
+        run: cargo build --release --locked
+      - name: Tests
+        run: cargo test --release --locked
+      - name: Paket packen
+        run: |
+          mkdir -p dist
+          cp target/release/central2-launcher "dist/s2-druckjob-editor"
+          tar -czf dist/S2-Druckjob-Editor-macOS.tar.gz -C dist s2-druckjob-editor
+      - uses: actions/upload-artifact@v4
+        with:
+          name: S2-Druckjob-Editor-macOS
+          path: app/dist/S2-Druckjob-Editor-macOS.tar.gz
+      - name: Release ergänzen (nur bei Tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: app/dist/S2-Druckjob-Editor-macOS.tar.gz

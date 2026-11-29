@@ -43,7 +43,42 @@ Der erste Build dauert einige Minuten, danach öffnet sich der Editor. Die ferti
 
 Ohne Git geht es auch: auf GitHub **Code → Download ZIP**, entpacken, PowerShell im Ordner `app` öffnen (im Explorer in die Adresszeile `powershell` tippen, Enter) und `cargo run --release -- --editor` ausführen.
 
-Bei jedem Push baut GitHub Actions die Windows-Programme automatisch. Ein neues Release entsteht mit einem Tag, z. B. `git tag v0.2.0 && git push origin v0.2.0`.
+**Variante 3, aus dem Quellcode (macOS):**
+
+*Einmalig vorbereiten:*
+
+1. **Terminal** öffnen (Programme → Dienstprogramme → Terminal, oder Cmd+Leertaste und „Terminal“ tippen).
+2. **Apple-Entwicklerwerkzeuge installieren** (enthält Git und den Compiler):
+
+```bash
+xcode-select --install
+```
+
+   Im Dialog auf „Installieren“ klicken und warten. Kommt die Meldung „already installed“, ist alles schon da.
+3. **Rust installieren**, bei der Frage `1` (Standardinstallation) und Enter drücken:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+4. Terminal schließen und neu öffnen, damit `cargo` gefunden wird.
+
+*Klonen und starten:*
+
+```bash
+cd ~/Documents
+git clone https://github.com/HannesHacker/sintratec-s2-editor.git
+cd sintratec-s2-editor/app
+cargo run --release -- --editor
+```
+
+Der erste Build dauert einige Minuten, danach öffnet sich der Editor. Die fertige Datei liegt unter `app/target/release/central2-launcher`. Später reicht im Terminal `~/Documents/sintratec-s2-editor/app/target/release/central2-launcher --editor`.
+
+*Neuen Stand holen:* `cd ~/Documents/sintratec-s2-editor && git pull`, dann wieder `cd app && cargo run --release -- --editor`.
+
+Hinweis: Der Launcher-Teil ist für die Windows-Installation von Sintratec Central gedacht. Auf dem Mac ist vor allem der Editor (`--editor`) sinnvoll.
+
+Bei jedem Push baut GitHub Actions die Programme für Windows und macOS automatisch (unter Actions → letzter Lauf → Artifacts herunterladbar). Ein neues Release entsteht mit einem Tag, z. B. `git tag v0.2.0 && git push origin v0.2.0`.
 
 ## Inhalt
 
