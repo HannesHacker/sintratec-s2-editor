@@ -17,6 +17,7 @@ const UA: &str = "S2-Druckjob-Editor";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Os {
     Windows,
+    #[allow(clippy::enum_variant_names)]
     MacOs,
     Other,
 }
@@ -430,6 +431,15 @@ impl Updater {
     }
 
     /// Thin bar at the top of the window; shown only when there is something to say.
+    /// True while the banner has something to show (so no empty strip is drawn otherwise).
+    pub fn banner_visible(&self) -> bool {
+        match &*self.state.lock().unwrap() {
+            State::Idle | State::Checking { manual: false } => false,
+            State::Available(_) => !self.dismissed,
+            _ => true,
+        }
+    }
+
     pub fn banner(&mut self, ui: &mut egui::Ui, accent: egui::Color32) -> Action {
         let mut action = Action::None;
         let mut start: Option<Release> = None;

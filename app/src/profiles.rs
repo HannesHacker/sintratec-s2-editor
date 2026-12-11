@@ -88,6 +88,7 @@ pub struct Exposure {
     pub contour_speed: i32,
 }
 
+#[allow(clippy::too_many_arguments)] // one row of the profile table
 const fn exp(key: &'static str, inset: f64, sp: f64, hp: i32, hs: i32, c: &'static [f64], cp: i32, cs: i32) -> Exposure {
     Exposure { key, hatch_inset_um: inset, hatch_spacing_um: sp, hatch_power: hp, hatch_speed: hs, contours_um: c, contour_power: cp, contour_speed: cs }
 }
@@ -129,6 +130,7 @@ const PA: (f64, f64) = (1.046, 1.020);
 const GF: (f64, f64) = (1.036, 1.017);
 const TP: (f64, f64) = (1.021, 1.0037);
 
+#[allow(clippy::too_many_arguments)] // one row of the profile table
 const fn pr(id: u32, system: System, module: Module, material: Material, mode: &'static str, layer_um: f64, area: (f64, f64), scale: (f64, f64), exposure: Exposure, note: &'static str) -> Profile {
     Profile { id, system, module, material, mode, layer_um, area, scale, exposure, note }
 }

@@ -194,6 +194,14 @@ impl Editor {
             e.proj.insts[1].pos.x = 40.0;
             e.proj.insts[2].pos = v3(-30.0, 20.0, e.proj.insts[2].pos.z);
             e.sel.insert(0);
+            // S2_SHOT picks another view for the check picture: start, lan, adv, objs, preview.
+            match shot_view().as_str() {
+                "start" => e.tab = Tab::Start,
+                "lan" => e.lan.open = true,
+                "adv" => e.prefs.advanced = true,
+                "objs" => e.side_tab = 1,
+                _ => {}
+            }
         }
         e
     }
@@ -743,9 +751,11 @@ impl Editor {
         egui::Panel::top("top").frame(bar).show(ui, |ui| self.top_bar(ui, &ctx));
         let accent = self.accent();
         let mut install = false;
-        egui::Panel::top("update").frame(egui::Frame::new()).show(ui, |ui| {
-            install = matches!(self.updater.banner(ui, accent), update::Action::Install);
-        });
+        if self.updater.banner_visible() {
+            egui::Panel::top("update").frame(egui::Frame::new()).show(ui, |ui| {
+                install = matches!(self.updater.banner(ui, accent), update::Action::Install);
+            });
+        }
         if self.lan.show(&ctx, self.proj.settings.material_id as u32) {
             self.prefs.printer_ip = self.lan.ip.trim().to_string();
             self.prefs.mhs_ip = self.lan.mhs_ip.trim().to_string();
@@ -794,10 +804,18 @@ impl Editor {
     }
 
     fn screenshot_step(&mut self, ctx: &egui::Context) {
-        let Some(path) = &self.screenshot else { return };
+        let Some(path) = self.screenshot.clone() else { return };
         self.frame += 1;
-        if self.frame == 120 {
-            let (path, saved) = (path.clone(), self.shot_saved.clone());
+        let preview = shot_view() == "preview";
+        if preview && self.frame == 60 && self.sliced.is_none() && self.task.is_none() {
+            self.start_slice(ctx);
+        }
+        if preview && self.sliced.is_some() && self.tab != Tab::Preview {
+            self.tab = Tab::Preview;
+            self.frame = 0;
+        }
+        if self.frame == 120 && (!preview || self.tab == Tab::Preview) {
+            let saved = self.shot_saved.clone();
             ctx.request_screenshot(move |img| {
                 let [w, h] = img.size;
                 let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
@@ -862,8 +880,20 @@ impl Editor {
                 self.redo();
             }
             if self.tab != Tab::Start {
-                let space = ((ui.available_width() - 520.0) / 2.0).max(8.0);
-                ui.add_space(space);
+                ui.add_space(8.0);
+                let jobs = self.proj.insts.iter().map(|i| i.job).max().unwrap_or(1).max(self.job).max(1);
+                egui::ComboBox::from_id_salt("job").selected_text(format!("Druckjob {}", self.job)).show_ui(ui, |ui| {
+                    for j in 1..=jobs + 1 {
+                        ui.selectable_value(&mut self.job, j, format!("Druckjob {j}"));
+                    }
+                });
+                // Centre the tab switch in the window, but never under the buttons on the right
+                // (their left edge is remembered from the previous frame).
+                let right_id = egui::Id::NULL.with("top_right_edge");
+                let right = ui.ctx().data(|d| d.get_temp::<f32>(right_id)).unwrap_or(ui.max_rect().right());
+                let seg_w = 2.0 * 104.0 + 4.0;
+                let x = (ui.max_rect().center().x - seg_w / 2.0).min(right - seg_w - 12.0).max(ui.cursor().left() + 12.0);
+                ui.add_space(x - ui.cursor().left());
                 segment(ui, &mut self.tab, &[(Tab::Prepare, "Vorbereiten"), (Tab::Preview, "Vorschau")], 104.0);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -882,9 +912,9 @@ impl Editor {
                         }
                     }
                     if export {
-                        let up = egui::Button::new(egui::RichText::new("⬆ Auf Drucker hochladen").font(theme::bold(14.0)))
+                        let up = egui::Button::new(egui::RichText::new("⬆ Hochladen").font(theme::bold(14.0)))
                             .corner_radius(8)
-                            .min_size(Vec2::new(150.0, 34.0));
+                            .min_size(Vec2::new(120.0, 34.0));
                         let tip = if self.prefs.printer_ip.is_empty() { "Erst Drucker im Netzwerk wählen (🖧)" } else { "Ohne Speichern direkt an den Drucker senden" };
                         if ui.add_enabled(!self.busy(), up).on_hover_text(tip).clicked() {
                             self.upload_to_printer(ctx);
@@ -898,14 +928,8 @@ impl Editor {
                     self.prefs.dark = !self.prefs.dark;
                     self.prefs.save();
                 }
-                if self.tab != Tab::Start {
-                    let jobs = self.proj.insts.iter().map(|i| i.job).max().unwrap_or(1).max(self.job).max(1);
-                    egui::ComboBox::from_id_salt("job").selected_text(format!("Druckjob {}", self.job)).show_ui(ui, |ui| {
-                        for j in 1..=jobs + 1 {
-                            ui.selectable_value(&mut self.job, j, format!("Druckjob {j}"));
-                        }
-                    });
-                }
+                let edge = ui.min_rect().left();
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("top_right_edge"), edge));
                 if let Some(t) = &self.task {
                     if ui.small_button("Abbrechen").clicked() {
                         t.cancel.store(true, Ordering::Relaxed);
@@ -1117,10 +1141,15 @@ impl Editor {
                         let v = (f.get)(s);
                         let changed = (*v - def).abs() > 1e-12;
                         ui.horizontal(|ui| {
-                            let r = ui.label(egui::RichText::new(f.label).color(if changed { p.text } else { p.muted }));
-                            if !f.tip.is_empty() {
-                                r.on_hover_text(f.tip);
-                            }
+                            // Long names are shortened with "…" so they never run under the value.
+                            let label_w = (ui.available_width() - 104.0 - 42.0 - 12.0).max(40.0);
+                            let r = ui
+                                .scope(|ui| {
+                                    ui.set_max_width(label_w);
+                                    ui.add(egui::Label::new(egui::RichText::new(f.label).color(if changed { p.text } else { p.muted })).truncate())
+                                })
+                                .inner;
+                            r.on_hover_text(if f.tip.is_empty() { f.label.to_string() } else { format!("{}\n{}", f.label, f.tip) });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if changed {
                                     if ui.small_button("⟲").on_hover_text(format!("Auf Standard {def} zurücksetzen")).clicked() {
@@ -1795,8 +1824,8 @@ impl Editor {
         let unplaced = self.nest_info.as_ref().map(|r| r.unplaced.len()).unwrap_or(0);
         let severe = self.issues.iter().filter(|i| i.severe).count();
         let extra = (unplaced > 0) as usize + (severe > 0) as usize;
-        let w = 270.0;
-        let hgt = 240.0 + 22.0 * extra as f32;
+        let w = 300.0;
+        let hgt = 270.0 + 22.0 * extra as f32;
         let r = Rect::from_min_size(Pos2::new(rect.right() - w - 16.0, rect.bottom() - hgt - 16.0), Vec2::new(w, hgt));
         ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
             let fill = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), 225);
@@ -1814,11 +1843,11 @@ impl Editor {
                     row(ui, "☰", "Schichten", layers.to_string());
                     ui.label(egui::RichText::new("▦").color(theme::ACCENT));
                     ui.label(egui::RichText::new("Dichte").color(p.muted));
-                    ui.add(egui::ProgressBar::new(dens as f32).desired_width(110.0).text(format!("{:.1} %", dens * 100.0)));
+                    ui.add(egui::ProgressBar::new(dens as f32).desired_width(100.0).text(format!("{:.1} %", dens * 100.0)));
                     ui.end_row();
                     row(ui, "⏱", "Druckzeit", format!("≈ {}", hms(t)));
                     row(ui, "⚖", "Teilegewicht", format!("≈ {part_g:.0} g"));
-                    row(ui, "⚖", "Pulver im Bauraum", format!("≈ {kg:.2} kg"));
+                    row(ui, "▤", "Pulver im Bauraum", format!("≈ {kg:.2} kg"));
                     // Fresh powder a job uses up: the fresh share of the fill, at least the parts.
                     let used_g = (kg * 1000.0 * self.proj.settings.powder_refresh / 100.0).max(part_g);
                     ui.label(egui::RichText::new("♻").color(theme::ACCENT));
@@ -2069,6 +2098,7 @@ impl Editor {
 
     // ------------------------------------------------------------------ preview
 
+    #[allow(clippy::type_complexity)]
     fn preview_job(&self) -> Option<(&Job, Option<&Vec<Vec<u16>>>, f64, f64, f64)> {
         if self.preview_imported {
             let (l, _, burn) = self.imported.as_ref()?;
@@ -2154,7 +2184,8 @@ impl Editor {
                     is.message,
                     is.parts.iter().map(|p| (p + 1).to_string()).collect::<Vec<_>>().join(", ")
                 );
-                if ui.link(txt).clicked() {
+                let color = if is.severe { theme::DANGER } else { theme::MODIFIED };
+                if ui.add(egui::Link::new(egui::RichText::new(txt).color(color))).on_hover_text("Zur Stelle springen").clicked() {
                     jump = Some((is.at.z, is.parts.clone()));
                 }
             }
@@ -2351,6 +2382,10 @@ impl Editor {
 const HATCH: Color32 = Color32::from_rgb(240, 160, 40);
 const CONTOUR: Color32 = Color32::from_rgb(60, 170, 255);
 const JUMP: Color32 = Color32::from_rgb(130, 130, 130);
+
+fn shot_view() -> String {
+    std::env::var("S2_SHOT").unwrap_or_default()
+}
 
 fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;

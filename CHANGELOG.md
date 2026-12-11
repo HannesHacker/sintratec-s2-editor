@@ -2,6 +2,13 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
+## v0.3.0
+
+- **Aufgeräumte Oberfläche:** Der leere Streifen unter der oberen Leiste ist weg. „Druckjob“ sitzt jetzt links neben Rückgängig/Wiederholen, der Umschalter Vorbereiten/Vorschau überdeckt in der Vorschau nichts mehr, und der Knopf heißt kurz „⬆ Hochladen“. Die Infobox unten rechts ist breiter und wird nicht mehr abgeschnitten, Pulver und Teilegewicht haben eigene Symbole.
+- **Einstellungen lesbar:** Lange Namen laufen nicht mehr unter das Eingabefeld, sie werden gekürzt (z. B. „Schwund X/Y“), der volle Name steht im Tooltip.
+- **Warnungen in Farbe:** In der Vorschau stehen Hinweise orange und Probleme rot statt grün.
+- **Unter der Haube:** Alle Hinweise der Rust-Codeprüfung (clippy) beseitigt, veraltete Bildschirmfotos ersetzt.
+
 ## v0.2.7
 
 - **Reinigungsstation ansehen:** Im Druckerfenster (🖧) hat die Reinigungsstation jetzt einen eigenen aufklappbaren Bereich mit online/offline, Zustand der Steuerung und allen Angaben, die das Gerät meldet (Name, Modul, Variante usw.), dazu das Kamerabild, falls sie eins hat. Sie wird auch abgefragt, wenn keine Drucker-Adresse eingetragen ist.

@@ -139,7 +139,7 @@ fn section_jumps(tris: &[[V3; 3]], up: V3, tmin: f64, tmax: f64) -> f64 {
         let hi = h[0].max(h[1]).max(h[2]);
         let k0 = (((lo - tmin) / dz - 0.5).ceil().max(0.0)) as usize;
         let k1 = (((hi - tmin) / dz - 0.5).floor().min(LEVELS as f64 - 1.0)) as isize;
-        if (k1 as isize) < k0 as isize {
+        if k1 < k0 as isize {
             continue;
         }
         let n = tri_normal(t);

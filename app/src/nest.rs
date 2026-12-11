@@ -263,7 +263,7 @@ fn vertical_hit(t: &Tri, x: f64, y: f64) -> Option<f64> {
     let l1 = ((b.y - c.y) * (x - c.x) + (c.x - b.x) * (y - c.y)) / d;
     let l2 = ((c.y - a.y) * (x - c.x) + (a.x - c.x) * (y - c.y)) / d;
     let l3 = 1.0 - l1 - l2;
-    (l1 >= 0.0 && l2 >= 0.0 && l3 >= 0.0).then(|| l1 * a.z + l2 * b.z + l3 * c.z)
+    (l1 >= 0.0 && l2 >= 0.0 && l3 >= 0.0).then_some(l1 * a.z + l2 * b.z + l3 * c.z)
 }
 
 struct Rng(u64);
@@ -319,15 +319,15 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
         progress(0.3 * n as f32 / movable.len().max(1) as f32, format!("Voxelisieren {}/{}", n + 1, movable.len()));
         let p = &parts[i];
         let key = rot_key(p.def, &p.rot);
-        if !cache.contains_key(&key) {
+        cache.entry(key).or_insert_with(|| {
             let mut vs = Vec::new();
             for b in bases(p.rot) {
                 for a in &angles {
                     vs.push(voxelize(&p.mesh, M3::rot_z(*a).mul(&b), s));
                 }
             }
-            cache.insert(key, Arc::new(vs));
-        }
+            Arc::new(vs)
+        });
     }
     let mut base_grid = Grid::new(s);
     for p in parts.iter().filter(|p| p.locked) {
@@ -387,6 +387,7 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_once(
     parts: &[NestPart],
     order: &[usize],
