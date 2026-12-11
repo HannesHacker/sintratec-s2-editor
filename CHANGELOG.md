@@ -2,6 +2,15 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
+## v0.2.3
+
+- **Gewicht und Pulvermenge korrigiert:** Die Pulvermenge rechnet jetzt mit der ganzen Pulverfläche des Baumoduls (Ø 160 bzw. 220 mm) statt mit dem kleineren empfohlenen Bereich (Ø 130 mm) und mit der Schüttdichte des Profils (PA12 0,40 g/cm³). Vorher war sie um etwa ein Drittel zu niedrig.
+- **Neu: Teilegewicht** in der Infobox (Volumen × Teildichte, PA12 0,98 g/cm³).
+- **Neu: Pulververbrauch** in der Infobox: das Neupulver, das ein Job wirklich verbraucht (Auffrischrate × Pulver im Bauraum, mindestens das Teilegewicht). Die Auffrischrate ist unter Einstellungen → Schätzung einstellbar (Standard 30 %).
+- **Name des Druckjobs** kommt jetzt von der geladenen STL- oder 3MF-Datei (z. B. „Halter“, bei mehreren Teilen „Halter + 2 weitere“). Er wird für Export, Hochladen und den Namen in der .amprint verwendet.
+- Bauhöhe, Schichten, Packungsdichte, Gewicht und Druckzeit berücksichtigen den Schwundausgleich, also die Teile so, wie sie gedruckt werden.
+- Weiterhin eine Schätzung: Die Zuführ-Reserve, die die Central zusätzlich einplant, ist nicht bekannt und nicht enthalten.
+
 ## v0.2.2
 
 - **Auf Drucker hochladen:** Neuer Knopf neben „Exportieren .amprint“. Er schickt den gesliceten Druckjob direkt an den Drucker, der unter 🖧 gewählt ist, ohne ihn vorher als Datei zu speichern. Das Ergebnis erscheint im Druckerfenster, dort kann der Druck dann gestartet werden.

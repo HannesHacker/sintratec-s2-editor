@@ -101,6 +101,8 @@ pub struct Settings {
     pub jump_speed_mm_s: f64,
     pub powder_density: f64,
     pub part_density: f64,
+    /// Share of fresh powder in every fill (%): what a job really uses up.
+    pub powder_refresh: f64,
 }
 
 impl Default for Settings {
@@ -159,6 +161,7 @@ impl Default for Settings {
             jump_speed_mm_s: 10000.0,
             powder_density: 0.40,
             part_density: 0.98,
+            powder_refresh: 30.0,
         }
     }
 }
@@ -238,6 +241,7 @@ pub fn fields() -> Vec<Field> {
         field!("Schätzung", "Scangeschwindigkeit", "mm/s", true, 0, 1.0, 20000.0, scan_speed_mm_s, "geschätzt"),
         field!("Schätzung", "Sprunggeschwindigkeit", "mm/s", true, 0, 1.0, 50000.0, jump_speed_mm_s, "geschätzt"),
         field!("Schätzung", "Pulver-Schüttdichte", "g/cm³", true, 2, 0.05, 2.0, powder_density, "Central PA12: 0,40"),
+        field!("Schätzung", "Auffrischrate Pulver", "%", false, 0, 0.0, 100.0, powder_refresh, "Anteil Neupulver je Füllung (PA12 typisch 30–50 %); bestimmt den Pulververbrauch"),
         field!("Schätzung", "Teildichte", "g/cm³", true, 3, 0.1, 3.0, part_density, "Central PA12: 0,98"),
     ]
 }

@@ -252,12 +252,26 @@ impl Editor {
         matches!(&self.sliced, Some((_, r, s)) if *r == self.rev && *s == self.proj.settings)
     }
 
+    /// Name of the print job: the loaded STL/3MF file name ("Halter"), with several different
+    /// parts "Halter + 2 weitere"; without parts the project name, else "printJob".
     fn job_name(&self) -> String {
-        self.proj
-            .path
-            .as_ref()
-            .and_then(|p| Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| "printJob".into())
+        let mut names: Vec<&str> = Vec::new();
+        for i in self.job_insts() {
+            let n = self.proj.defs[self.proj.insts[i].def].name.as_str();
+            if !n.is_empty() && !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        match names.len() {
+            0 => self
+                .proj
+                .path
+                .as_ref()
+                .and_then(|p| Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| "printJob".into()),
+            1 => names[0].to_string(),
+            n => format!("{} + {} weitere", names[0], n - 1),
+        }
     }
 
     /// Puts the lowest point of a copy back on the floor margin (keeps X/Y).
@@ -1719,7 +1733,9 @@ impl Editor {
         }
     }
 
-    fn metrics(&self) -> (usize, f64, usize, f64, f64, f64) {
+    /// Parts, build height, layers, packing density, time, powder kg, parts g — all after the
+    /// shrink compensation, as the slicer will print them.
+    fn metrics(&self) -> (usize, f64, usize, f64, f64, f64, f64) {
         let ids = self.job_insts();
         let s = &self.proj.settings;
         let (mut lo, mut hi, mut vol) = (f64::MAX, 0.0f64, 0.0);
@@ -1731,27 +1747,35 @@ impl Editor {
             vol += self.proj.defs[inst.def].volume * inst.scale.powi(3);
         }
         if ids.is_empty() {
-            return (0, 0.0, 0, 0.0, 0.0, 0.0);
+            return (0, 0.0, 0, 0.0, 0.0, 0.0, 0.0);
         }
-        let layers = ((hi - lo.max(0.0)) / s.layer_thickness).ceil().max(0.0) as usize;
+        // Shrink compensation: each part grows from its own bottom, X/Y around its centre.
+        let lo = lo.max(0.0);
+        hi = lo + (hi - lo) * s.scale_z;
+        vol *= s.scale_xy * s.scale_xy * s.scale_z;
+        let layers = ((hi - lo) / s.layer_thickness).ceil().max(0.0) as usize;
         let area = PI * (s.build_diameter / 2.0).powi(2);
         let density = if hi > 0.0 { vol / (area * hi) } else { 0.0 };
+        let part_g = vol / 1000.0 * s.part_density;
         // ponytail: estimated model; exposure length ≈ part volume / (hatch spacing × layer height).
         let burn = vol / (s.hatch_spacing * s.layer_thickness);
         let time = layers as f64 * s.recoat_s + burn / s.scan_speed_mm_s.max(1.0);
-        let powder_kg = area * (hi + s.top_gap) / 1000.0 * s.powder_density / 1000.0;
-        (ids.len(), hi, layers, density, time, powder_kg)
+        // The recoater fills the whole powder area of the build module (Ø 160 / 220 mm), not just
+        // the recommended part area; ponytail: no feed reserve (Central's value is not known).
+        let powder_area = PI * (s.powder_diameter.max(s.build_diameter) / 2.0).powi(2);
+        let powder_kg = powder_area * (hi + s.top_gap) / 1000.0 * s.powder_density / 1000.0;
+        (ids.len(), hi, layers, density, time, powder_kg, part_g)
     }
 
     fn info_box(&self, ui: &mut egui::Ui, rect: Rect) {
-        let (n, h, layers, dens, t, kg) = self.metrics();
+        let (n, h, layers, dens, t, kg, part_g) = self.metrics();
         let dark = self.prefs.dark;
         let p = theme::palette(dark);
         let unplaced = self.nest_info.as_ref().map(|r| r.unplaced.len()).unwrap_or(0);
         let severe = self.issues.iter().filter(|i| i.severe).count();
         let extra = (unplaced > 0) as usize + (severe > 0) as usize;
         let w = 270.0;
-        let hgt = 196.0 + 22.0 * extra as f32;
+        let hgt = 240.0 + 22.0 * extra as f32;
         let r = Rect::from_min_size(Pos2::new(rect.right() - w - 16.0, rect.bottom() - hgt - 16.0), Vec2::new(w, hgt));
         ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
             let fill = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), 225);
@@ -1772,7 +1796,17 @@ impl Editor {
                     ui.add(egui::ProgressBar::new(dens as f32).desired_width(110.0).text(format!("{:.1} %", dens * 100.0)));
                     ui.end_row();
                     row(ui, "⏱", "Druckzeit", format!("≈ {}", hms(t)));
-                    row(ui, "⚖", "Pulver", format!("≈ {kg:.2} kg"));
+                    row(ui, "⚖", "Teilegewicht", format!("≈ {part_g:.0} g"));
+                    row(ui, "⚖", "Pulver im Bauraum", format!("≈ {kg:.2} kg"));
+                    // Fresh powder a job uses up: the fresh share of the fill, at least the parts.
+                    let used_g = (kg * 1000.0 * self.proj.settings.powder_refresh / 100.0).max(part_g);
+                    ui.label(egui::RichText::new("♻").color(theme::ACCENT));
+                    ui.label(egui::RichText::new("Pulververbrauch").color(p.muted)).on_hover_text(format!(
+                        "Neupulver, das dieser Job verbraucht: {:.0} % Auffrischrate × Pulver im Bauraum, mindestens das Teilegewicht. Der Rest wird abgesiebt und wiederverwendet. Auffrischrate unter Einstellungen → Schätzung.",
+                        self.proj.settings.powder_refresh
+                    ));
+                    ui.label(egui::RichText::new(format!("≈ {used_g:.0} g")).font(theme::bold(13.0)));
+                    ui.end_row();
                 });
                 if unplaced > 0 {
                     ui.label(egui::RichText::new(format!("⚠ {unplaced} Teil(e) passen nicht – Rechtsklick „In anderen Druckjob“")).color(theme::MODIFIED).size(11.0));
