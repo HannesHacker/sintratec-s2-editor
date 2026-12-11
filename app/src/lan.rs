@@ -206,6 +206,17 @@ impl LanWindow {
         });
     }
 
+    /// Uploads a job built in memory (no file on disk) and opens the window to show the result.
+    pub fn upload_bytes(&mut self, ctx: &egui::Context, name: String, data: Vec<u8>) {
+        self.open = true;
+        if self.ip.trim().is_empty() {
+            *self.msg.lock().unwrap() = "Bitte zuerst einen Drucker suchen oder die IP-Adresse eingeben, dann erneut hochladen.".into();
+            return;
+        }
+        self.action(ctx, "Hochladen", move |ip| post(ip, &format!("common/printjobstorage/upload?filename={}", enc(&name)), &data, "application/octet-stream", 600));
+        self.last_poll = None;
+    }
+
     /// `material_id`: the current profile, to warn before uploading a job for another material.
     /// Returns true when the IP changed (to save it in the prefs).
     pub fn show(&mut self, ctx: &egui::Context, material_id: u32) -> bool {

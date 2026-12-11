@@ -2,6 +2,11 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
+## v0.2.2
+
+- **Auf Drucker hochladen:** Neuer Knopf neben „Exportieren .amprint“. Er schickt den gesliceten Druckjob direkt an den Drucker, der unter 🖧 gewählt ist, ohne ihn vorher als Datei zu speichern. Das Ergebnis erscheint im Druckerfenster, dort kann der Druck dann gestartet werden.
+- **Release-Beschreibungen:** Jede Version bringt eine kurze Beschreibung mit. Sie steht im GitHub-Release und im Editor unter „Was ist neu?“.
+
 ## v0.2.1
 
 - **Vorschau zeigt alle Teile:** Bei großen Druckjobs hat die 3D-Vorschau Linien ausgelassen, deshalb waren nur einzelne Striche statt der ganzen Teile zu sehen. Jetzt werden alle Konturen vollständig gezeichnet.

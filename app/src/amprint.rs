@@ -153,10 +153,21 @@ pub fn validate(job: &Job, bed_radius_units: f64) -> Result<Vec<u8>, String> {
 }
 
 pub fn write_file(path: &Path, job: &Job, payload: &[u8]) -> Result<String, String> {
+    let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    write_to(f, job, payload)
+}
+
+/// The whole .amprint file in memory (for uploading without saving); returns bytes and checksum.
+pub fn to_bytes(job: &Job, payload: &[u8]) -> Result<(Vec<u8>, String), String> {
+    let mut c = std::io::Cursor::new(Vec::new());
+    let crc = write_to(&mut c, job, payload)?;
+    Ok((c.into_inner(), crc))
+}
+
+fn write_to<W: std::io::Write + std::io::Seek>(f: W, job: &Job, payload: &[u8]) -> Result<String, String> {
     use zip::write::SimpleFileOptions;
     let crc = checksum(payload);
     let index = index_json(&job.name, &crc, job.layers.len(), job.material_id);
-    let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let mut z = zip::ZipWriter::new(f);
     let deflate = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
@@ -192,6 +203,20 @@ pub fn roundtrip_report(l: &Loaded) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_memory_file_matches_payload() {
+        let job = Job { name: "Mem".into(), material_id: 190101, layers: vec![vec![Rec { x: 1, y: 2, power: 0, speed: SPEED_FAST, typ: TYPE_HATCH }, Rec { x: 3, y: 4, power: 100, speed: SPEED_NORMAL, typ: TYPE_HATCH }]] };
+        let payload = validate(&job, 1.0e6).unwrap();
+        let (bytes, crc) = to_bytes(&job, &payload).unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut back = Vec::new();
+        z.by_name("s2pex/payload").unwrap().read_to_end(&mut back).unwrap();
+        assert_eq!(back, payload);
+        let mut idx = String::new();
+        z.by_name("smdpIndex").unwrap().read_to_string(&mut idx).unwrap();
+        assert!(idx.contains(&crc));
+    }
 
     #[test]
     fn checksum_byte_order_and_roundtrip() {
