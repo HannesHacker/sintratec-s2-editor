@@ -38,6 +38,21 @@ jobs:
         run: |
           $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} passt nicht zu Cargo.toml-Version $v" }
+      - name: Release-Text aus CHANGELOG.md (nur bei Tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $lines = Get-Content ../CHANGELOG.md -Encoding utf8
+          $out = @(); $on = $false
+          foreach ($l in $lines) {
+            if ($l -match '^## ') { $on = ($l.Trim() -eq "## $tag"); continue }
+            if ($on) { $out += $l }
+          }
+          $text = ($out -join "`n").Trim()
+          if (-not $text) { throw "CHANGELOG.md hat keinen Abschnitt '## $tag'" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Set-Content -Path dist/RELEASE_NOTES.md -Value $text -Encoding utf8
       - name: Prüfsumme Windows
         shell: pwsh
         run: |
@@ -53,6 +68,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          body_path: app/dist/RELEASE_NOTES.md
           files: |
             app/dist/*.exe
             app/dist/SHA256SUMS-windows.txt

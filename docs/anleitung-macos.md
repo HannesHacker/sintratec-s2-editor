@@ -27,6 +27,8 @@ chmod +x ~/Programme/S2\ Editor/s2-druckjob-editor
 
 Kommt beim Doppelklick trotzdem eine Warnung: **Systemeinstellungen → Datenschutz & Sicherheit**, ganz nach unten scrollen und bei „s2-druckjob-editor wurde blockiert“ auf **Trotzdem öffnen** klicken.
 
+**Updates:** Ab Version 0.2.0 meldet der Editor neue Versionen beim Start selbst. „Jetzt aktualisieren“ tauscht die Programmdatei aus und startet neu, die Schritte 1 bis 5 sind dann nicht mehr nötig.
+
 **Bequemer starten:** Datei im Finder mit Rechtsklick → **Alias erzeugen**, den Alias auf den Schreibtisch oder ins Dock ziehen.
 
 **Neue Version:** Schritte 1 bis 5 mit der neuen Datei wiederholen und die alte Datei ersetzen.

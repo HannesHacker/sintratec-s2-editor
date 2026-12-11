@@ -2,7 +2,22 @@
 
 Eigener Druckjob-Editor für den SLS-Drucker Sintratec S2 (PA12): Teile laden, automatisch ausrichten, im zylindrischen Bauraum nesten und als `.amprint` exportieren, kompatibel zu Sintratec Central.
 
-Die App wird mit Craft Anything gebaut (Rust + egui). Dieses Repository enthält den App-Code, die Prompts, das Formatwissen und Prüfwerkzeuge.
+Die App ist in Rust (egui) geschrieben. Dieses Repository enthält den App-Code, die Prompts, das Formatwissen und Prüfwerkzeuge. Was sich in jeder Version geändert hat, steht in [CHANGELOG.md](CHANGELOG.md).
+
+## Installation (ohne Programmieren)
+
+**Windows 10/11:**
+
+1. Die Seite [neueste Version](https://github.com/HannesHacker/sintratec-s2-editor/releases/latest) öffnen.
+2. Unter **Assets** die Datei `S2.Druckjob-Editor.exe` herunterladen (GitHub ersetzt das Leerzeichen im Namen durch einen Punkt).
+3. Die Datei in einen eigenen Ordner legen, z. B. `Dokumente\S2 Editor`, und doppelklicken. Eine Installation ist nicht nötig.
+4. Windows SmartScreen meldet beim ersten Start evtl. „Der Computer wurde durch Windows geschützt“: auf **Weitere Informationen** → **Trotzdem ausführen** klicken.
+
+Der Dateiname muss „Editor“ enthalten, sonst startet der Central Launcher (siehe unten).
+
+**macOS:** Unter **Assets** `S2-Druckjob-Editor-macOS.tar.gz` herunterladen und der Anleitung [docs/anleitung-macos.md](docs/anleitung-macos.md) folgen (Weg A). Das Programm ist nicht von Apple signiert und muss beim ersten Start einmal freigegeben werden.
+
+**Updates:** Ab Version 0.2.0 sucht der Editor beim Start nach einer neuen Version und zeigt oben einen Hinweis. „Jetzt aktualisieren“ lädt sie, prüft die Prüfsumme und startet neu. Unter „Was ist neu?“ steht die Beschreibung der Version. Von Hand prüfen: **Datei → Nach Updates suchen**. Wer noch 0.1.0 hat, lädt 0.2.0 oder neuer einmal wie oben herunter.
 
 ## Zwei Programme in einem
 
@@ -17,7 +32,7 @@ Beide Dateien sind bitgleich. Steht „editor“ im Dateinamen oder wird `--edit
 
 ## Starten
 
-**Variante 1, ohne Programmieren:** Unter [Releases](https://github.com/HannesHacker/sintratec-s2-editor/releases/latest) `S2 Druckjob-Editor.exe` herunterladen und doppelklicken (Windows 10/11, keine Installation). Windows SmartScreen meldet beim ersten Start evtl. „Unbekannter Herausgeber“: „Weitere Informationen“ → „Trotzdem ausführen“.
+**Variante 1, ohne Programmieren:** siehe [Installation](#installation-ohne-programmieren) oben.
 
 **Variante 2, aus dem Quellcode (Windows 10/11):**
 
@@ -62,13 +77,15 @@ Bei jedem Push baut GitHub Actions die Programme für Windows und macOS automati
 
 Die App sucht beim Start nach dem neuesten Release und bietet das Update an (ab Prompt 05). So entsteht ein Release:
 
-1. In `app/Cargo.toml` die Version erhöhen, z. B. `version = "0.2.0"`, und pushen.
-2. Tag mit derselben Nummer setzen: `git tag v0.2.0 && git push origin v0.2.0`.
-3. GitHub Actions baut Windows und macOS, legt das Release mit den Programmen und Prüfsummen (`SHA256SUMS-*.txt`) an. Passt der Tag nicht zur Version in `Cargo.toml`, bricht der Build ab.
+1. In `app/Cargo.toml` die Version erhöhen, z. B. `version = "0.2.0"`.
+2. In `CHANGELOG.md` oben einen Abschnitt `## v0.2.0` mit einer kurzen Beschreibung ergänzen und pushen.
+3. Release mit Tag `v0.2.0` auf `main` anlegen (GitHub → Releases → Draft a new release) oder `git tag v0.2.0 && git push origin v0.2.0`.
+4. GitHub Actions baut Windows und macOS und legt Programme, Prüfsummen (`SHA256SUMS-*.txt`) und den Text aus `CHANGELOG.md` ins Release. Passt der Tag nicht zur Version in `Cargo.toml` oder fehlt der Abschnitt im Changelog, bricht der Build ab.
 
 ## Inhalt
 
 - `app/`: Rust-Quellcode der App (Druckjob-Editor und Launcher), bauen mit `cargo build --release` in `app/`
+- `CHANGELOG.md`: Beschreibung jeder Version (wird zum Release-Text)
 - `prompts/`: die Prompts für Craft Anything, in Reihenfolge nummeriert
 - `docs/central-menues.md`: alle Menüs, Profile und Optionen der Original-Central 2
 - `docs/anleitung-macos.md`: Anleitung für den Mac

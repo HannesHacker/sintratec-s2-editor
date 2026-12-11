@@ -480,6 +480,12 @@ fn launch_command(p: &Paths, args: &[String]) -> Command {
         c
     };
     cmd.current_dir(&p.home);
+    #[cfg(windows)]
+    {
+        // We have no console ourselves; keep java.exe from opening one.
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     cmd
 }
 

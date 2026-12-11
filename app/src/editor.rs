@@ -489,6 +489,22 @@ impl Editor {
         }));
     }
 
+    /// Builds the .amprint in memory and sends it to the printer chosen in the network window.
+    fn upload_to_printer(&mut self, ctx: &egui::Context) {
+        let Some((res, _, s)) = &self.sliced else { return };
+        let mut job = res.job.clone();
+        let base: String = self.job_name().chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).collect();
+        job.name = base.trim().to_string();
+        let radius_units = s.powder_diameter.max(s.build_diameter) / 2.0 * 1000.0 / s.scale_um_per_unit;
+        match amprint::validate(&job, radius_units).and_then(|payload| amprint::to_bytes(&job, &payload)) {
+            Err(e) => self.status = format!("Hochladen blockiert: {e}"),
+            Ok((bytes, _)) => {
+                self.status = format!("Lade „{}.amprint“ auf den Drucker hoch …", job.name);
+                self.lan.upload_bytes(ctx, format!("{}.amprint", job.name), bytes);
+            }
+        }
+    }
+
     fn export(&mut self) {
         let Some((res, _, s)) = &self.sliced else { return };
         let Some(path) = rfd::FileDialog::new().add_filter("Druckjob", &["amprint"]).set_file_name(format!("{}.amprint", self.job_name())).save_file() else {
@@ -828,6 +844,15 @@ impl Editor {
                             self.export();
                         } else {
                             self.start_slice(ctx);
+                        }
+                    }
+                    if export {
+                        let up = egui::Button::new(egui::RichText::new("⬆ Auf Drucker hochladen").font(theme::bold(14.0)))
+                            .corner_radius(8)
+                            .min_size(Vec2::new(150.0, 34.0));
+                        let tip = if self.prefs.printer_ip.is_empty() { "Erst Drucker im Netzwerk wählen (🖧)" } else { "Ohne Speichern direkt an den Drucker senden" };
+                        if ui.add_enabled(!self.busy(), up).on_hover_text(tip).clicked() {
+                            self.upload_to_printer(ctx);
                         }
                     }
                 }
