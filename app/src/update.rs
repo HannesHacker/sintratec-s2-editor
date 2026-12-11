@@ -55,6 +55,8 @@ pub struct Asset {
 #[derive(Clone, Debug)]
 pub struct Release {
     pub version: String,
+    /// "2026-12-11" from published_at.
+    pub date: String,
     pub body: String,
     pub html_url: String,
     pub asset: Option<Asset>,
@@ -90,6 +92,7 @@ pub fn parse_release(v: &serde_json::Value, os: Os) -> Option<Release> {
     let find = |n: &str| assets.iter().find(|x| x.name == n).cloned();
     Some(Release {
         version: format!("{a}.{b}.{c}"),
+        date: v["published_at"].as_str().unwrap_or_default().chars().take(10).collect(),
         body: v["body"].as_str().unwrap_or_default().to_string(),
         html_url: v["html_url"].as_str().unwrap_or(RELEASES_PAGE).to_string(),
         asset: names.iter().find_map(|n| find(n)),
@@ -125,6 +128,22 @@ pub fn check() -> Result<Option<Release>, String> {
     let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     Ok(parse_release(&v, this_os()).filter(|r| is_newer(&r.version, CURRENT)))
+}
+
+/// All published releases, newest first (drafts and pre-releases left out).
+pub fn list_releases() -> Result<Vec<Release>, String> {
+    let a: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(10))).user_agent(UA).build().into();
+    let url = API.replace("/releases/latest", "/releases?per_page=50");
+    let mut r = a.get(&url).header("Accept", "application/vnd.github+json").call().map_err(|e| e.to_string())?;
+    let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    Ok(parse_release_list(&v, this_os()))
+}
+
+pub fn parse_release_list(v: &serde_json::Value, os: Os) -> Vec<Release> {
+    let mut out: Vec<Release> = v.as_array().map(|a| a.iter().filter_map(|r| parse_release(r, os)).collect()).unwrap_or_default();
+    out.sort_by_key(|r| std::cmp::Reverse(parse_version(&r.version)));
+    out
 }
 
 fn download(url: &str, size: u64, cancel: &AtomicBool, progress: &mut dyn FnMut(f32)) -> Result<Vec<u8>, String> {
@@ -254,12 +273,18 @@ pub enum State {
     Failed(String, Option<String>),
 }
 
+type ReleaseList = Arc<Mutex<Option<Result<Vec<Release>, String>>>>;
+
 #[derive(Default)]
 pub struct Updater {
     pub state: Arc<Mutex<State>>,
     pub cancel: Arc<AtomicBool>,
     pub dismissed: bool,
     pub show_notes: bool,
+    /// "Version wählen" window.
+    pub show_versions: bool,
+    versions: ReleaseList,
+    expanded: Option<String>,
 }
 
 /// What the editor should do after showing the banner.
@@ -313,6 +338,79 @@ impl Updater {
             };
             ctx.request_repaint();
         });
+    }
+
+    /// Opens the version list and loads it from GitHub.
+    pub fn open_versions(&mut self, ctx: &egui::Context) {
+        self.show_versions = true;
+        *self.versions.lock().unwrap() = None;
+        let (list, ctx) = (self.versions.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            *list.lock().unwrap() = Some(list_releases());
+            ctx.request_repaint();
+        });
+    }
+
+    /// Window with every release: install any of them (also older ones) after a click.
+    pub fn versions_window(&mut self, ctx: &egui::Context) {
+        if !self.show_versions {
+            return;
+        }
+        let mut open = true;
+        let mut pick: Option<Release> = None;
+        let busy = matches!(*self.state.lock().unwrap(), State::Downloading { .. } | State::Ready(_));
+        egui::Window::new("Version wählen").open(&mut open).default_width(480.0).default_height(420.0).show(ctx, |ui| {
+            ui.label(format!("Installiert: Version {CURRENT}"));
+            ui.label(egui::RichText::new("Ältere Versionen kannst du ebenfalls installieren. Beim nächsten Start bietet der Editor dann wieder die neueste an (abschaltbar unter Datei).").small().weak());
+            ui.separator();
+            let list = self.versions.lock().unwrap().clone();
+            match list {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Lade Versionen von GitHub …");
+                    });
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(egui::Color32::from_rgb(235, 90, 90), format!("Keine Verbindung zu GitHub: {e}"));
+                }
+                Some(Ok(list)) => {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for rel in list {
+                            let current = rel.version == CURRENT;
+                            ui.horizontal(|ui| {
+                                let title = format!("Version {}{}", rel.version, if rel.date.is_empty() { String::new() } else { format!("  ·  {}", rel.date) });
+                                ui.label(egui::RichText::new(title).strong());
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if current {
+                                        ui.label(egui::RichText::new("installiert").weak());
+                                    } else {
+                                        let label = if is_newer(&rel.version, CURRENT) { "Installieren" } else { "Zurück zu dieser" };
+                                        if ui.add_enabled(!busy && rel.asset.is_some() && rel.sums.is_some(), egui::Button::new(label)).on_disabled_hover_text("Diese Version hat keine Datei mit Prüfsumme für dieses System").clicked() {
+                                            pick = Some(rel.clone());
+                                        }
+                                    }
+                                    let open_notes = self.expanded.as_deref() == Some(rel.version.as_str());
+                                    if ui.small_button(if open_notes { "Text ▲" } else { "Text ▼" }).clicked() {
+                                        self.expanded = if open_notes { None } else { Some(rel.version.clone()) };
+                                    }
+                                });
+                            });
+                            if self.expanded.as_deref() == Some(rel.version.as_str()) {
+                                ui.label(if rel.body.trim().is_empty() { "Keine Beschreibung." } else { rel.body.as_str() });
+                            }
+                            ui.separator();
+                        }
+                    });
+                }
+            }
+        });
+        if let Some(rel) = pick {
+            self.dismissed = false;
+            self.start_download(ctx, rel);
+            open = false;
+        }
+        self.show_versions = open;
     }
 
     /// Swaps the program file and restarts; on failure the banner shows the error.
@@ -454,6 +552,16 @@ mod tests {
         let mut pre = v.clone();
         pre["prerelease"] = serde_json::json!(true);
         assert!(parse_release(&pre, Os::Windows).is_none());
+    }
+
+    #[test]
+    fn release_list_sorted_newest_first() {
+        let r = |tag: &str, pre: bool| serde_json::json!({"tag_name": tag, "draft": false, "prerelease": pre, "published_at": "2026-12-11T12:00:00Z", "assets": []});
+        let v = serde_json::json!([r("v0.2.0", false), r("v0.10.0", false), r("v0.3.0", true), r("v0.2.5", false)]);
+        let l = parse_release_list(&v, Os::Windows);
+        let names: Vec<&str> = l.iter().map(|r| r.version.as_str()).collect();
+        assert_eq!(names, ["0.10.0", "0.2.5", "0.2.0"]);
+        assert_eq!(l[0].date, "2026-12-11");
     }
 
     #[test]
