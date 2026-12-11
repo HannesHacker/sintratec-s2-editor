@@ -1761,7 +1761,7 @@ impl Editor {
         let severe = self.issues.iter().filter(|i| i.severe).count();
         let extra = (unplaced > 0) as usize + (severe > 0) as usize;
         let w = 270.0;
-        let hgt = 218.0 + 22.0 * extra as f32;
+        let hgt = 240.0 + 22.0 * extra as f32;
         let r = Rect::from_min_size(Pos2::new(rect.right() - w - 16.0, rect.bottom() - hgt - 16.0), Vec2::new(w, hgt));
         ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
             let fill = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), 225);
@@ -1784,6 +1784,15 @@ impl Editor {
                     row(ui, "⏱", "Druckzeit", format!("≈ {}", hms(t)));
                     row(ui, "⚖", "Teilegewicht", format!("≈ {part_g:.0} g"));
                     row(ui, "⚖", "Pulver im Bauraum", format!("≈ {kg:.2} kg"));
+                    // Fresh powder a job uses up: the fresh share of the fill, at least the parts.
+                    let used_g = (kg * 1000.0 * self.proj.settings.powder_refresh / 100.0).max(part_g);
+                    ui.label(egui::RichText::new("♻").color(theme::ACCENT));
+                    ui.label(egui::RichText::new("Pulververbrauch").color(p.muted)).on_hover_text(format!(
+                        "Neupulver, das dieser Job verbraucht: {:.0} % Auffrischrate × Pulver im Bauraum, mindestens das Teilegewicht. Der Rest wird abgesiebt und wiederverwendet. Auffrischrate unter Einstellungen → Schätzung.",
+                        self.proj.settings.powder_refresh
+                    ));
+                    ui.label(egui::RichText::new(format!("≈ {used_g:.0} g")).font(theme::bold(13.0)));
+                    ui.end_row();
                 });
                 if unplaced > 0 {
                     ui.label(egui::RichText::new(format!("⚠ {unplaced} Teil(e) passen nicht – Rechtsklick „In anderen Druckjob“")).color(theme::MODIFIED).size(11.0));
