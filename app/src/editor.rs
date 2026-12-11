@@ -5,6 +5,7 @@ use crate::amprint::{self, Job, TYPE_CONTOUR, TYPE_HATCH};
 use crate::geom::{self, v3, Mesh, M3, V3};
 use crate::nest::{self, Issue, NestPart, NestResult};
 use crate::orient::{self, Orientation};
+use crate::profiles;
 use crate::project::{self, Inst, Project};
 use crate::settings::{self, NestRotation, OrientProfile, Prefs, Settings};
 use crate::slice::{self, SliceResult};
@@ -487,7 +488,7 @@ impl Editor {
         };
         let mut job = res.job.clone();
         job.name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(job.name);
-        let radius_units = s.build_diameter / 2.0 * 1000.0 / s.scale_um_per_unit;
+        let radius_units = s.powder_diameter.max(s.build_diameter) / 2.0 * 1000.0 / s.scale_um_per_unit;
         self.status = match amprint::validate(&job, radius_units) {
             Err(e) => format!("Export blockiert: {e}"),
             Ok(payload) => match amprint::write_file(&path, &job, &payload) {
@@ -905,30 +906,59 @@ impl Editor {
         theme::card(dark).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let s = &mut self.proj.settings;
+            let cur = profiles::by_id(s.profile_id as u32).copied().unwrap_or(*profiles::by_id(190101).unwrap());
+            let mut pick: Option<profiles::Profile> = None;
             egui::Grid::new("profiles").num_columns(2).spacing([8.0, 8.0]).show(ui, |ui| {
                 ui.label(egui::RichText::new("Drucker").color(p.muted));
-                egui::ComboBox::from_id_salt("printer").width(180.0).selected_text("Sintratec S2").show_ui(ui, |ui| {
-                    let _ = ui.selectable_label(true, "Sintratec S2");
-                });
-                ui.end_row();
-                ui.label(egui::RichText::new("Material").color(p.muted));
-                egui::ComboBox::from_id_salt("mat").width(180.0).selected_text(format!("PA12 ({})", s.material_id as u32)).show_ui(ui, |ui| {
-                    if ui.selectable_label(s.material_id == 190101.0, "PA12 (190101)").clicked() {
-                        s.material_id = 190101.0;
+                egui::ComboBox::from_id_salt("printer").width(200.0).selected_text(cur.system.label()).show_ui(ui, |ui| {
+                    for sys in profiles::System::ALL {
+                        if ui.selectable_label(cur.system == sys, sys.label()).clicked() && sys != cur.system {
+                            pick = profiles::all().find(|q| q.system == sys && q.module == cur.module && q.material == cur.material).or_else(|| profiles::all().find(|q| q.system == sys)).copied();
+                        }
                     }
                 });
                 ui.end_row();
-                ui.label(egui::RichText::new("Prozess").color(p.muted));
-                egui::ComboBox::from_id_salt("proc").width(180.0).selected_text(s.process_name.clone()).show_ui(ui, |ui| {
-                    for (name, h) in Settings::process_presets() {
-                        if ui.selectable_label(s.process_name == name, name).clicked() {
-                            s.process_name = name.into();
-                            s.layer_thickness = h;
+                ui.label(egui::RichText::new("Baumodul").color(p.muted));
+                egui::ComboBox::from_id_salt("module").width(200.0).selected_text(cur.module.label()).show_ui(ui, |ui| {
+                    for m in profiles::Module::ALL {
+                        let Some(first) = profiles::all().find(|q| q.system == cur.system && q.module == m) else { continue };
+                        if ui.selectable_label(cur.module == m, m.label()).clicked() && m != cur.module {
+                            pick = profiles::all().find(|q| q.system == cur.system && q.module == m && q.material == cur.material && q.mode == cur.mode).or(Some(first)).copied();
+                        }
+                    }
+                });
+                ui.end_row();
+                ui.label(egui::RichText::new("Material").color(p.muted));
+                egui::ComboBox::from_id_salt("mat").width(200.0).selected_text(cur.material.label()).show_ui(ui, |ui| {
+                    for m in profiles::Material::ALL {
+                        let Some(first) = profiles::all().find(|q| q.system == cur.system && q.module == cur.module && q.material == m) else { continue };
+                        if ui.selectable_label(cur.material == m, m.label()).clicked() && m != cur.material {
+                            pick = Some(*first);
+                        }
+                    }
+                });
+                ui.end_row();
+                ui.label(egui::RichText::new("Druckmodus").color(p.muted));
+                egui::ComboBox::from_id_salt("proc").width(200.0).selected_text(format!("{} · {} µm", cur.mode, cur.layer_um)).show_ui(ui, |ui| {
+                    for q in profiles::all().filter(|q| q.system == cur.system && q.module == cur.module && q.material == cur.material) {
+                        if ui.selectable_label(q.id == cur.id, format!("{} · {} µm ({})", q.mode, q.layer_um, q.id)).clicked() && q.id != cur.id {
+                            pick = Some(*q);
                         }
                     }
                 });
                 ui.end_row();
             });
+            let mut info = format!(
+                "Material-ID {} · Bereich Ø {} × {} mm · Pulver Ø {} mm · Schwund {} / {} · Belichtung {}",
+                cur.id, cur.area.0, cur.area.1, cur.module.powder_diameter(), cur.scale.0, cur.scale.1, cur.exposure.key
+            );
+            if !cur.note.is_empty() {
+                info.push_str(&format!(" · {}", cur.note));
+            }
+            ui.label(egui::RichText::new(info).color(p.muted).size(11.0));
+            if let Some(q) = pick {
+                q.apply(s);
+            }
             segment(ui, &mut adv, &[(false, "Einfach"), (true, "Erweitert")], 132.0);
         });
         let defaults = Settings::default();
@@ -958,8 +988,11 @@ impl Editor {
                             }
                         });
                     }
-                    if g == "Sperrzylinder" {
-                        ui.checkbox(&mut s.keepout_enabled, "aktiv – hier dürfen keine Teile hin");
+                    if g == "Sensorfleck" {
+                        ui.checkbox(&mut s.keepout_enabled, "aktiv – hier misst das Pyrometer, keine Teile");
+                    }
+                    if g == "Konturen" {
+                        ui.checkbox(&mut s.contour2, "2. Kontur");
                     }
                     if g == "Nesting" {
                         ui.horizontal(|ui| {
@@ -1856,7 +1889,7 @@ impl Editor {
                         ui.label("Bauhöhe füllen");
                     });
                 }
-                ui.label(egui::RichText::new("Abstände, Wandabstand, Sperrzylinder und Zeitlimit kommen aus den Einstellungen.").color(p.muted).size(11.0));
+                ui.label(egui::RichText::new("Abstände, Wandabstand, Sensorfleck und Zeitlimit kommen aus den Einstellungen.").color(p.muted).size(11.0));
                 if ui.add_enabled(!busy, egui::Button::new("Berechnen").fill(theme::ACCENT)).clicked() {
                     start = true;
                 }
@@ -2279,7 +2312,8 @@ fn group_icon(g: &str) -> &'static str {
         "Qualität" => "🎯",
         "Schraffur" => "▤",
         "Abstände" => "↔",
-        "Sperrzylinder" => "⛔",
+        "Konturen" => "◯",
+        "Sensorfleck" => "⛔",
         "Nesting" => "🧩",
         "Ausrichtung" => "🧭",
         "Export" => "💾",

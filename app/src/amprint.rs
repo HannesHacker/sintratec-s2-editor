@@ -7,6 +7,7 @@ use std::path::Path;
 pub const MAGIC: [u8; 4] = [0x5B, 0x2C, 0x39, 0x31];
 pub const TYPE_HATCH: i32 = 200;
 pub const TYPE_CONTOUR: i32 = 300;
+#[allow(dead_code)]
 pub const POWER_ON: i32 = 100;
 pub const POWER_OFF: i32 = 0;
 pub const SPEED_NORMAL: i32 = 3_000_000;

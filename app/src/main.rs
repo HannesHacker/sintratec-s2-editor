@@ -7,6 +7,7 @@ mod geom;
 mod launcher;
 mod nest;
 mod orient;
+mod profiles;
 mod project;
 mod settings;
 mod slice;

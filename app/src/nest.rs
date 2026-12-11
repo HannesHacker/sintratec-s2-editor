@@ -599,9 +599,9 @@ fn keepout_issue(id: usize, m: &Mesh, s: &Settings) -> Option<Issue> {
     }
     let (d, at) = nearest?;
     if d < r - 1e-6 {
-        Some(Issue { parts: vec![id], at, message: "Teil ragt in den Sperrzylinder".into(), severe: true })
+        Some(Issue { parts: vec![id], at, message: "Teil ragt in den Sensorfleck (Pyrometer)".into(), severe: true })
     } else if d < r + s.part_gap - 0.05 {
-        Some(Issue { parts: vec![id], at, message: format!("Abstand zum Sperrzylinder unter {:.1} mm", s.part_gap), severe: false })
+        Some(Issue { parts: vec![id], at, message: format!("Abstand zum Sensorfleck unter {:.1} mm", s.part_gap), severe: false })
     } else {
         None
     }
