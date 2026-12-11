@@ -250,11 +250,12 @@ pub struct Prefs {
     pub accent: [u8; 3],
     pub recent: Vec<String>,
     pub advanced: bool,
+    pub auto_update: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { dark: true, accent: [0x10, 0xB9, 0x81], recent: Vec::new(), advanced: false }
+        Prefs { dark: true, accent: [0x10, 0xB9, 0x81], recent: Vec::new(), advanced: false, auto_update: true }
     }
 }
 

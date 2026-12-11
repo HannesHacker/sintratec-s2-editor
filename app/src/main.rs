@@ -12,6 +12,7 @@ mod project;
 mod settings;
 mod slice;
 mod theme;
+mod update;
 mod view3d;
 
 use eframe::egui::{self, Color32, FontId, Pos2, Stroke, Vec2};

@@ -10,6 +10,7 @@ use crate::project::{self, Inst, Project};
 use crate::settings::{self, NestRotation, OrientProfile, Prefs, Settings};
 use crate::slice::{self, SliceResult};
 use crate::theme;
+use crate::update;
 use crate::view3d::{self, Camera, TriBatch};
 use eframe::egui::{self, Align, Color32, Key, Layout, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 use std::collections::BTreeSet;
@@ -128,6 +129,8 @@ pub struct Editor {
     screenshot: Option<PathBuf>,
     shot_saved: Arc<AtomicBool>,
     frame: u64,
+    updater: update::Updater,
+    update_checked: bool,
 }
 
 impl Editor {
@@ -175,6 +178,8 @@ impl Editor {
             screenshot: screenshot.clone(),
             shot_saved: Arc::new(AtomicBool::new(false)),
             frame: 0,
+            updater: update::Updater::default(),
+            update_checked: false,
         };
         if screenshot.is_some() {
             // The check picture shows the prepare view with sample shapes.
@@ -673,6 +678,13 @@ impl Editor {
         let ctx = ui.ctx().clone();
         self.apply_theme(&ctx);
         self.poll();
+        if !self.update_checked {
+            self.update_checked = true;
+            update::cleanup_old();
+            if self.prefs.auto_update && self.screenshot.is_none() {
+                self.updater.check(&ctx, false);
+            }
+        }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         if !dropped.is_empty() {
             self.handle_paths(&ctx, dropped);
@@ -687,6 +699,18 @@ impl Editor {
         let side = egui::Frame::new().fill(pal.panel).stroke(Stroke::new(1.0, pal.border)).inner_margin(egui::Margin::same(8));
         let canvas = egui::Frame::new().fill(pal.bg);
         egui::Panel::top("top").frame(bar).show(ui, |ui| self.top_bar(ui, &ctx));
+        let accent = self.accent();
+        let mut install = false;
+        egui::Panel::top("update").frame(egui::Frame::new()).show(ui, |ui| {
+            install = matches!(self.updater.banner(ui, accent), update::Action::Install);
+        });
+        if install {
+            if !self.proj.insts.is_empty() {
+                let ask = self.proj.path.is_none();
+                self.save_project(ask);
+            }
+            self.updater.install();
+        }
         if !self.status.is_empty() {
             egui::Panel::bottom("status").frame(bar).show(ui, |ui| {
                 ui.label(egui::RichText::new(self.status.clone()).color(pal.muted).size(11.0));
@@ -755,6 +779,19 @@ impl Editor {
                         file_action = Some(key);
                         ui.close();
                     }
+                }
+                ui.separator();
+                if ui.button("Nach Updates suchen").clicked() {
+                    self.updater.dismissed = false;
+                    self.updater.check(ctx, true);
+                    ui.close();
+                }
+                if ui.checkbox(&mut self.prefs.auto_update, "Beim Start nach Updates suchen").changed() {
+                    self.prefs.save();
+                }
+                if ui.button("Über").clicked() {
+                    self.status = format!("S2 Druckjob-Editor, Version {} · github.com/HannesHacker/sintratec-s2-editor", update::CURRENT);
+                    ui.close();
                 }
             });
             let can_undo = !self.undo.is_empty();
@@ -841,6 +878,7 @@ impl Editor {
                     logo(ui.painter(), r, self.accent());
                     ui.label(egui::RichText::new("S2 Druckjob-Editor").font(theme::bold(22.0)));
                     ui.label(egui::RichText::new("Teile laden, ausrichten, im Bauraum nesten und als .amprint exportieren").color(p.muted));
+                    ui.label(egui::RichText::new(format!("Version {}", update::CURRENT)).color(p.muted).size(11.0));
                     ui.add_space(16.0);
                     ui.horizontal(|ui| {
                         ui.add_space(((ui.available_width() - 3.0 * 184.0 - 16.0) / 2.0).max(0.0));
