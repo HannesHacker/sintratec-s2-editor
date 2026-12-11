@@ -237,8 +237,6 @@ pub fn fields() -> Vec<Field> {
         field!("Export", "Ursprung X", "µm", true, 0, -1.0e6, 1.0e6, origin_x_um, ""),
         field!("Export", "Ursprung Y", "µm", true, 0, -1.0e6, 1.0e6, origin_y_um, ""),
                 field!("Export", "Geschwindigkeit Sprung", "", true, 0, 0.0, 1.0e9, speed_jump, "Feld speed, Originaldatei: 30000000"),
-        field!("Schätzung", "Beschichten pro Schicht", "s", true, 1, 0.0, 120.0, recoat_s, "geschätzt"),
-        field!("Schätzung", "Scangeschwindigkeit", "mm/s", true, 0, 1.0, 20000.0, scan_speed_mm_s, "geschätzt"),
         field!("Schätzung", "Sprunggeschwindigkeit", "mm/s", true, 0, 1.0, 50000.0, jump_speed_mm_s, "geschätzt"),
         field!("Schätzung", "Pulver-Schüttdichte", "g/cm³", true, 2, 0.05, 2.0, powder_density, "Central PA12: 0,40"),
         field!("Schätzung", "Auffrischrate Pulver", "%", false, 0, 0.0, 100.0, powder_refresh, "Anteil Neupulver je Füllung (PA12 typisch 30–50 %); bestimmt den Pulververbrauch"),

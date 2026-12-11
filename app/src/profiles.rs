@@ -175,12 +175,108 @@ pub fn by_id(id: u32) -> Option<&'static Profile> {
     all().find(|p| p.id == id)
 }
 
+/// Print program of a Central configuration: the phases around the actual part layers
+/// (system heat-up, powder heat-up, hot bed, part layers, top insulation, cooldown).
+/// Values as in Central's code (layer heights in µm, temperatures in m°C, times in s).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Program {
+    pub name: &'static str,
+    /// System heat-up: powder surface target, layer height, layer interval, powder multiplier.
+    pub sys: (f64, f64, f64, f64),
+    /// Powder heat-up: start surface, end surface, increase per layer, interval, layer height, multiplier.
+    pub heat: (f64, f64, f64, f64, f64, f64),
+    /// Hot bed: layers, interval, layer height, multiplier.
+    pub bed: (f64, f64, f64, f64),
+    /// Part layers: recoat speed in %, layer height, multiplier.
+    pub exec: (f64, f64, f64),
+    /// Top insulation: layers, interval, layer height, multiplier.
+    pub top: (f64, f64, f64, f64),
+    /// Powder cooldown in seconds per mm of build height.
+    pub cool_s_per_mm: f64,
+}
+
+const fn prog(name: &'static str, sys: (f64, f64, f64, f64), heat: (f64, f64, f64, f64, f64, f64), bed: (f64, f64, f64, f64), exec: (f64, f64, f64), top: (f64, f64, f64, f64), cool_s_per_mm: f64) -> Program {
+    Program { name, sys, heat, bed, exec, top, cool_s_per_mm }
+}
+
+pub const PRG_PA160: Program = prog("PA12 MCU160_100um_v2", (170000.0, 150.0, 120.0, 1.0), (170000.0, 179000.0, 500.0, 1.0, 150.0, 1.0), (50.0, 20.0, 100.0, 1.0), (60.0, 100.0, 1.0), (20.0, 10.0, 150.0, 1.0), 110.0);
+pub const PRG_PA160HS: Program = prog("PA12 MCU_HS_160_100um_v2", (170000.0, 150.0, 120.0, 1.0), (170000.0, 179000.0, 500.0, 1.0, 150.0, 1.0), (50.0, 20.0, 100.0, 1.0), (60.0, 100.0, 1.0), (20.0, 10.0, 150.0, 1.0), 110.0);
+pub const PRG_PA160UFD: Program = prog("PA12 MCU_HS_160_50um_v1", (170000.0, 100.0, 120.0, 1.0), (170000.0, 179000.0, 500.0, 1.0, 100.0, 1.0), (50.0, 20.0, 50.0, 1.0), (60.0, 50.0, 1.0), (20.0, 10.0, 150.0, 1.0), 110.0);
+pub const PRG_PA220: Program = prog("PA12 MCU220_100um_v1", (170000.0, 150.0, 120.0, 1.1), (170000.0, 178000.0, 500.0, 1.0, 150.0, 1.1), (80.0, 5.0, 100.0, 1.1), (60.0, 100.0, 1.0), (20.0, 10.0, 150.0, 1.0), 180.0);
+pub const PRG_PA220B: Program = prog("PA12 MCU220_100um_v1 (GF)", (170000.0, 150.0, 120.0, 1.1), (170000.0, 182000.0, 500.0, 1.0, 150.0, 1.0), (80.0, 5.0, 100.0, 1.1), (60.0, 100.0, 1.1), (20.0, 10.0, 150.0, 1.1), 180.0);
+pub const PRG_GF160: Program = prog("PA12 GF MCU160_100um_v1", (170000.0, 150.0, 120.0, 1.0), (170000.0, 182000.0, 500.0, 1.0, 150.0, 1.0), (20.0, 20.0, 100.0, 1.0), (60.0, 100.0, 1.0), (50.0, 20.0, 150.0, 1.0), 110.0);
+pub const PRG_TPE160: Program = prog("TPE MCU_160_100um_v1", (80000.0, 150.0, 120.0, 1.0), (80000.0, 96000.0, 2000.0, 5.0, 100.0, 1.0), (50.0, 15.0, 100.0, 1.0), (60.0, 100.0, 1.0), (30.0, 10.0, 150.0, 1.0), 80.0);
+pub const PRG_TPE160HS: Program = prog("TPE MCU_HS_160_100um_v1", (80000.0, 150.0, 120.0, 0.9), (81000.0, 96000.0, 50.0, 1.0, 25.0, 5.0), (50.0, 15.0, 100.0, 0.9), (60.0, 100.0, 0.9), (30.0, 10.0, 150.0, 0.9), 80.0);
+pub const PRG_TPE220: Program = prog("TPE MCU_HS_220_100um_v1", (80000.0, 150.0, 120.0, 1.4), (81000.0, 98000.0, 50.0, 1.0, 25.0, 5.0), (50.0, 15.0, 100.0, 1.4), (60.0, 100.0, 1.03), (30.0, 10.0, 150.0, 1.0), 80.0);
+pub const PRG_DRY: Program = prog("No Powder - Development Config", (40000.0, 150.0, 5.0, 1.0), (40000.0, 30000.0, 500.0, 1.0, 150.0, 1.0), (2.0, 5.0, 100.0, 1.0), (60.0, 100.0, 1.0), (2.0, 5.0, 150.0, 1.0), 20.0);
+
+/// Time and powder estimate the way Central computes it (minutes, mm).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Estimate {
+    pub heatup_min: f64,
+    pub layers_min: f64,
+    pub top_min: f64,
+    pub cooldown_min: f64,
+    /// Powder height incl. heat-up, hot bed and top layers (with the powder multipliers).
+    pub powder_height_mm: f64,
+}
+
+impl Estimate {
+    /// Printer busy: heat-up + part layers + top insulation (Central "System occupation").
+    pub fn print_min(&self) -> f64 {
+        self.heatup_min + self.layers_min + self.top_min
+    }
+}
+
+impl Program {
+    /// `layers`: part layers, `density`: parts volume / (build area × job height) as fraction,
+    /// `area_mm2`: build area, `job_mm`: job height.
+    pub fn estimate(&self, layers: usize, density: f64, area_mm2: f64, job_mm: f64) -> Estimate {
+        let (sys_t, sys_h, sys_iv, sys_m) = self.sys;
+        let (h0, h1, hinc, h_iv, h_h, h_m) = self.heat;
+        let (bed_n, bed_iv, bed_h, bed_m) = self.bed;
+        let (speed, ex_h, ex_m) = self.exec;
+        let (top_n, top_iv, top_h, top_m) = self.top;
+        let heat_layers = ((h1 - h0) / hinc).floor().max(0.0);
+        let heatup_min = 45.0 * (sys_t / 1000.0) / 180.0 + heat_layers * h_iv / 60.0 + bed_n * bed_iv / 60.0;
+        let recoat = 1.0 / 6.0 / 60.0 * speed;
+        let expose = (0.133_333_34 / 13_273.229 * area_mm2 * density / 0.2).max(1.0 / 6.0);
+        let layers_min = layers as f64 * (expose + recoat);
+        let top_min = (1.0 / 6.0 + top_iv / 60.0) * top_n + 60.0;
+        let cooldown_min = layers as f64 * ex_h / 1000.0 * self.cool_s_per_mm / 60.0;
+        let sys_layers = (5400.0 / sys_iv).floor();
+        let powder_height_mm = job_mm * ex_m
+            + sys_layers * sys_h / 1000.0 * sys_m
+            + heat_layers * h_h / 1000.0 * h_m
+            + bed_n * bed_h / 1000.0 * bed_m
+            + top_n * top_h / 1000.0 * top_m;
+        Estimate { heatup_min, layers_min, top_min, cooldown_min, powder_height_mm }
+    }
+}
+
 /// Sensor spot (pyrometer measuring area), identical in all Central configurations.
 pub const SENSOR_X: f64 = 62.5;
 pub const SENSOR_Y: f64 = 0.0;
 pub const SENSOR_D: f64 = 22.0;
 
 impl Profile {
+    /// The print program Central uses for this configuration.
+    pub fn program(&self) -> &'static Program {
+        match self.id {
+            190101 | 210629 | 211223 => &PRG_PA160,
+            210312 | 210701 | 220309 => &PRG_PA160HS,
+            230125 => &PRG_PA160UFD,
+            210722 | 230130 | 230203 => &PRG_PA220,
+            230126 | 230127 => &PRG_PA220B,
+            210607 | 221110 | 220914 | 221111 => &PRG_GF160,
+            210120 | 220323 | 221112 => &PRG_TPE160,
+            210122 | 210123 | 221113 => &PRG_TPE160HS,
+            221114 | 230118 | 230119 => &PRG_TPE220,
+            211215 => &PRG_DRY,
+            _ => &PRG_PA160,
+        }
+    }
+
     /// Writes everything this profile defines into the settings.
     pub fn apply(&self, s: &mut Settings) {
         let e = &self.exposure;
@@ -217,6 +313,25 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn central_time_and_powder_estimate() {
+        // L test part: 51 layers, 2.2 % density, Ø130 area scaled 1.046, 8.1 mm high.
+        let area = std::f64::consts::PI * (130.0 * 1.046 / 2.0f64).powi(2);
+        let e = by_id(190101).unwrap().program().estimate(51, 0.022, area, 8.1);
+        // Heat-up 42.5 + 18 × 1 s + 50 × 20 s = 59.47 min; per layer 10 s + 10 s; top 66.7 min.
+        assert!((e.heatup_min - 59.47).abs() < 0.05, "{}", e.heatup_min);
+        assert!((e.layers_min - 17.0).abs() < 0.1, "{}", e.layers_min);
+        assert!((e.top_min - 66.67).abs() < 0.1, "{}", e.top_min);
+        assert!((e.print_min() - 143.0).abs() < 0.5);
+        assert!((e.cooldown_min - 9.35).abs() < 0.05);
+        // 45 × 0.15 + 18 × 0.15 + 50 × 0.1 + 20 × 0.15 = 17.45 mm on top of the job.
+        assert!((e.powder_height_mm - (8.1 + 17.45)).abs() < 1e-9);
+        // Every profile has a program.
+        for p in all() {
+            assert!(!p.program().name.is_empty());
+        }
+    }
 
     #[test]
     fn all_26_profiles_unique_and_default_is_190101() {

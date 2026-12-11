@@ -2,6 +2,13 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
+## v0.3.1
+
+- **Druckzeit wie in Central:** Bisher zählte der Editor nur die Teile-Schichten (ein 8-mm-Teil ergab 9 Minuten). Central rechnet zusätzlich Aufheizen des Systems (ca. 43 min), Pulver aufheizen, das Heißbett (50 Schichten) und die Isolierschichten oben (ca. 67 min) dazu. Das ist jetzt auch im Editor so, mit den Werten des gewählten Profils (PA12, GF, TPE, 50 µm, MCU-220). Pro Schicht rechnet Central mit 10 s Beschichten plus mindestens 10 s Belichten.
+- **Neu: „bis Entnahme“:** Druckzeit plus Abkühlen im Bauraum (110 s je mm Bauhöhe bei PA12).
+- **Pulvermenge:** Das Pulver für Aufheizschichten, Heißbett und Isolierschichten wird mitgezählt. Das 8-mm-Teil braucht damit rund 0,2 kg statt 0,09 kg im Bauraum, der Verbrauch an Neupulver steigt entsprechend.
+- Die Einstellungen „Beschichten pro Schicht“ und „Scangeschwindigkeit“ entfallen, weil sie nicht mehr gebraucht werden.
+
 ## v0.3.0
 
 - **Aufgeräumte Oberfläche:** Der leere Streifen unter der oberen Leiste ist weg. „Druckjob“ sitzt jetzt links neben Rückgängig/Wiederholen, der Umschalter Vorbereiten/Vorschau überdeckt in der Vorschau nichts mehr, und der Knopf heißt kurz „⬆ Hochladen“. Die Infobox unten rechts ist breiter und wird nicht mehr abgeschnitten, Pulver und Teilegewicht haben eigene Symbole.

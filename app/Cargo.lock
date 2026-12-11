@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "central2-launcher"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "crc32fast",
  "eframe",
