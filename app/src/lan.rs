@@ -19,7 +19,7 @@ pub fn url(ip: &str, path: &str) -> String {
 
 pub fn get_json(ip: &str, path: &str) -> Result<Value, String> {
     let text = agent(5).get(url(ip, path)).call().map_err(|e| e.to_string())?.body_mut().read_to_string().map_err(|e| e.to_string())?;
-    serde_json::from_str(&text).or_else(|_| Ok(Value::String(text)))
+    serde_json::from_str(&text).or(Ok(Value::String(text)))
 }
 
 pub fn post(ip: &str, path: &str, body: &[u8], content_type: &str, timeout_s: u64) -> Result<String, String> {
@@ -251,6 +251,8 @@ pub fn machine_rows(s: &Snapshot) -> Vec<(String, String)> {
     rows
 }
 
+type SearchResult = Result<Vec<Found>, String>;
+
 pub struct LanWindow {
     pub open: bool,
     pub ip: String,
@@ -258,7 +260,7 @@ pub struct LanWindow {
     pub mhs_ip: String,
     mhs_snap: Arc<Mutex<Snapshot>>,
     mhs_tex: Option<egui::TextureHandle>,
-    found: Arc<Mutex<Option<Result<Vec<Found>, String>>>>,
+    found: Arc<Mutex<Option<SearchResult>>>,
     searching: bool,
     snap: Arc<Mutex<Snapshot>>,
     busy: Arc<Mutex<bool>>,

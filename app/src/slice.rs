@@ -20,6 +20,9 @@ pub struct SliceResult {
 
 type P2 = (f64, f64);
 
+/// One sliced layer: laser records, part index per record, and two layer figures.
+type LayerOut = (Vec<Rec>, Vec<u16>, f64, f64);
+
 /// Height of the cut plane of global layer `k` (planes through the middle of each layer).
 pub fn plane_z(k: i64, h: f64) -> f64 {
     (k as f64 + 0.5) * h
@@ -100,7 +103,7 @@ pub fn slice(parts: &[Mesh], s: &Settings, name: &str, cancel: &AtomicBool, prog
         let end = (start + batch).min(n);
         let chunk: Vec<usize> = (start..end).collect();
         let per = chunk.len().div_ceil(threads);
-        let mut out: Vec<Vec<(usize, (Vec<Rec>, Vec<u16>, f64, f64))>> = Vec::new();
+        let mut out: Vec<Vec<(usize, LayerOut)>> = Vec::new();
         std::thread::scope(|sc| {
             let hs: Vec<_> = chunk
                 .chunks(per.max(1))
@@ -121,7 +124,7 @@ pub fn slice(parts: &[Mesh], s: &Settings, name: &str, cancel: &AtomicBool, prog
                 out.push(hnd.join().unwrap_or_default());
             }
         });
-        let mut flat: Vec<(usize, (Vec<Rec>, Vec<u16>, f64, f64))> = out.into_iter().flatten().collect();
+        let mut flat: Vec<(usize, LayerOut)> = out.into_iter().flatten().collect();
         flat.sort_by_key(|x| x.0);
         layers.extend(flat.into_iter().map(|x| x.1));
         start = end;
@@ -230,7 +233,7 @@ fn layer_records(loops: &[(u16, Vec<P2>)], layer: usize, s: &Settings) -> (Vec<R
     };
 
     // Hatch: scan lines perpendicular to `nrm`, spaced on a global grid, filled even/odd.
-    let ang = if layer % 2 == 0 { s.hatch_angle_even } else { s.hatch_angle_odd }.to_radians();
+    let ang = if layer.is_multiple_of(2) { s.hatch_angle_even } else { s.hatch_angle_odd }.to_radians();
     let dir = (ang.cos(), ang.sin());
     let nrm = (-dir.1, dir.0);
     let sp = s.hatch_spacing.max(0.001);
