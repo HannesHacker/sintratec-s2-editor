@@ -1,0 +1,447 @@
+//! Printer on the network, as Central 2 talks to it (read from its code, untested with a real
+//! printer): mDNS "_http._tcp.local." services named "Sintratec_Remote_Machine…", REST on port
+//! 35997, camera picture on port 4570.
+
+use serde_json::Value;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const REST_PORT: u16 = 35997;
+pub const CAMERA_PORT: u16 = 4570;
+
+fn agent(timeout_s: u64) -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(timeout_s))).http_status_as_error(true).build().into()
+}
+
+pub fn url(ip: &str, path: &str) -> String {
+    format!("http://{}:{REST_PORT}/{}", ip.trim(), path.trim_start_matches('/'))
+}
+
+pub fn get_json(ip: &str, path: &str) -> Result<Value, String> {
+    let text = agent(5).get(url(ip, path)).call().map_err(|e| e.to_string())?.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    serde_json::from_str(&text).or_else(|_| Ok(Value::String(text)))
+}
+
+pub fn post(ip: &str, path: &str, body: &[u8], content_type: &str, timeout_s: u64) -> Result<String, String> {
+    agent(timeout_s)
+        .post(url(ip, path))
+        .header("Content-Type", content_type)
+        .send(body)
+        .map_err(|e| e.to_string())?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| e.to_string())
+}
+
+/// Percent-encodes a file name for the query string.
+pub fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Looks for printers for `secs` seconds; returns (name, IPv4).
+pub fn discover(secs: u64) -> Result<Vec<(String, String)>, String> {
+    let d = mdns_sd::ServiceDaemon::new().map_err(|e| e.to_string())?;
+    let rx = d.browse("_http._tcp.local.").map_err(|e| e.to_string())?;
+    let end = Instant::now() + Duration::from_secs(secs);
+    let mut out: Vec<(String, String)> = Vec::new();
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        let Ok(ev) = rx.recv_timeout(left) else { break };
+        if let mdns_sd::ServiceEvent::ServiceResolved(s) = ev {
+            if !s.fullname.contains("Sintratec_Remote_Machine") {
+                continue;
+            }
+            for ip in s.get_addresses_v4() {
+                let e = (s.fullname.trim_end_matches("._http._tcp.local.").to_string(), ip.to_string());
+                if !out.contains(&e) {
+                    out.push(e);
+                }
+            }
+        }
+    }
+    let _ = d.shutdown();
+    Ok(out)
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct JobMeta {
+    pub name: String,
+    pub layers: String,
+    pub material: String,
+}
+
+pub fn parse_jobs(v: &Value) -> Vec<JobMeta> {
+    let s = |x: &Value| match x {
+        Value::String(t) => t.clone(),
+        Value::Null => String::new(),
+        o => o.to_string(),
+    };
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .map(|j| {
+                    let mut name = s(&j["jobName"]);
+                    if name.is_empty() {
+                        name = s(&j["absolutePath"]).rsplit(['/', '\\']).next().unwrap_or_default().to_string();
+                    }
+                    JobMeta { name, layers: s(&j["numberOfLayers"]), material: s(&j["materialConfigID"]) }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn hms(v: &Value) -> String {
+    match v.as_f64() {
+        Some(s) => {
+            let s = s as u64;
+            format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+        }
+        None => "–".into(),
+    }
+}
+
+#[derive(Default)]
+pub struct Snapshot {
+    pub meta: Option<Value>,
+    pub mcu: Option<Value>,
+    pub status: Option<Value>,
+    pub jobs: Vec<JobMeta>,
+    pub free_bytes: Option<f64>,
+    pub camera: Option<egui::ColorImage>,
+    pub error: Option<String>,
+}
+
+/// Everything about one printer, refreshed in the background.
+pub fn snapshot(ip: &str) -> Snapshot {
+    let mut s = Snapshot::default();
+    match get_json(ip, "common/machinemeta") {
+        Ok(v) => s.meta = Some(v),
+        Err(e) => {
+            s.error = Some(format!("Drucker {ip} nicht erreichbar: {e}"));
+            return s;
+        }
+    }
+    s.mcu = get_json(ip, "common/mcu/status").ok();
+    s.status = get_json(ip, "lss/printagent/status").ok();
+    s.jobs = get_json(ip, "common/printjobstorage/listmetas").map(|v| parse_jobs(&v)).unwrap_or_default();
+    s.free_bytes = get_json(ip, "common/printjobstorage/freespace").ok().and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())));
+    let cam = format!("http://{}:{CAMERA_PORT}/image_sinks/sinks/images/get_image", ip.trim());
+    if let Ok(mut r) = agent(3).get(&cam).call() {
+        if let Ok(bytes) = r.body_mut().with_config().limit(20 * 1024 * 1024).read_to_vec() {
+            if let Ok(img) = image::load_from_memory(&bytes) {
+                let rgba = img.to_rgba8();
+                s.camera = Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()));
+            }
+        }
+    }
+    s
+}
+
+#[derive(Clone, PartialEq)]
+enum Confirm {
+    Start(String),
+    Abort,
+    Remove(String),
+}
+
+pub struct LanWindow {
+    pub open: bool,
+    pub ip: String,
+    found: Arc<Mutex<Option<Result<Vec<(String, String)>, String>>>>,
+    searching: bool,
+    snap: Arc<Mutex<Snapshot>>,
+    busy: Arc<Mutex<bool>>,
+    msg: Arc<Mutex<String>>,
+    confirm: Option<Confirm>,
+    tex: Option<egui::TextureHandle>,
+    last_poll: Option<Instant>,
+}
+
+impl LanWindow {
+    pub fn new(ip: String) -> Self {
+        LanWindow {
+            open: false,
+            ip,
+            found: Default::default(),
+            searching: false,
+            snap: Default::default(),
+            busy: Default::default(),
+            msg: Default::default(),
+            confirm: None,
+            tex: None,
+            last_poll: None,
+        }
+    }
+
+    fn refresh(&mut self, ctx: &egui::Context) {
+        if *self.busy.lock().unwrap() || self.ip.trim().is_empty() {
+            return;
+        }
+        *self.busy.lock().unwrap() = true;
+        self.last_poll = Some(Instant::now());
+        let (ip, snap, busy, ctx) = (self.ip.clone(), self.snap.clone(), self.busy.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let s = snapshot(&ip);
+            *snap.lock().unwrap() = s;
+            *busy.lock().unwrap() = false;
+            ctx.request_repaint();
+        });
+    }
+
+    fn action(&self, ctx: &egui::Context, label: &'static str, f: impl FnOnce(&str) -> Result<String, String> + Send + 'static) {
+        let (ip, msg, ctx) = (self.ip.clone(), self.msg.clone(), ctx.clone());
+        *msg.lock().unwrap() = format!("{label} …");
+        std::thread::spawn(move || {
+            let r = f(&ip);
+            *msg.lock().unwrap() = match r {
+                Ok(t) => format!("{label}: {}", if t.trim().is_empty() { "ok".into() } else { t.trim().to_string() }),
+                Err(e) => format!("{label} fehlgeschlagen: {e}"),
+            };
+            ctx.request_repaint();
+        });
+    }
+
+    /// `material_id`: the current profile, to warn before uploading a job for another material.
+    /// Returns true when the IP changed (to save it in the prefs).
+    pub fn show(&mut self, ctx: &egui::Context, material_id: u32) -> bool {
+        if !self.open {
+            return false;
+        }
+        let ip_before = self.ip.clone();
+        if self.last_poll.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) && !self.ip.trim().is_empty() {
+            self.refresh(ctx);
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
+        let mut open = self.open;
+        egui::Window::new("Drucker im Netzwerk").open(&mut open).default_width(560.0).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("IP-Adresse");
+                ui.add(egui::TextEdit::singleline(&mut self.ip).desired_width(140.0).hint_text("z. B. 192.168.1.50"));
+                if ui.button("Verbinden").clicked() {
+                    self.last_poll = None;
+                }
+                if ui.add_enabled(!self.searching, egui::Button::new("Im Netzwerk suchen")).clicked() {
+                    self.searching = true;
+                    let (found, ctx2) = (self.found.clone(), ctx.clone());
+                    *found.lock().unwrap() = None;
+                    std::thread::spawn(move || {
+                        *found.lock().unwrap() = Some(discover(4));
+                        ctx2.request_repaint();
+                    });
+                }
+                if self.searching {
+                    ui.spinner();
+                }
+            });
+            if let Some(r) = self.found.lock().unwrap().clone() {
+                self.searching = false;
+                match r {
+                    Ok(list) if list.is_empty() => {
+                        ui.label("Kein Sintratec-Drucker gefunden. IP-Adresse von Hand eingeben.");
+                    }
+                    Ok(list) => {
+                        for (name, ip) in list {
+                            if ui.button(format!("{name}  ({ip})")).clicked() {
+                                self.ip = ip;
+                                self.last_poll = None;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        ui.label(format!("Suche nicht möglich: {e}"));
+                    }
+                }
+            }
+            ui.separator();
+            let snap_arc = self.snap.clone();
+            let snap = snap_arc.lock().unwrap();
+            if let Some(e) = &snap.error {
+                ui.colored_label(egui::Color32::from_rgb(235, 90, 90), e);
+            }
+            if let Some(m) = &snap.meta {
+                let f = |k: &str| m[k].as_str().unwrap_or("–").to_string();
+                ui.label(egui::RichText::new(format!("{}  ·  {} {}", f("uniqueName"), f("familyName"), f("moduleName"))).strong());
+                if let Some(mcu) = &snap.mcu {
+                    ui.label(format!("Steuerung: {}", mcu["mcuState"].as_str().map(str::to_string).unwrap_or_else(|| mcu.to_string())));
+                }
+            }
+            if let Some(st) = &snap.status {
+                let printing = st["printing"].as_bool().unwrap_or(false);
+                let job = st["blueprintMeta"]["jobName"].as_str().unwrap_or("–");
+                ui.label(format!("Status: {}  ·  Job: {job}", st["agentState"].as_str().unwrap_or("–")));
+                if printing || st["progressInPercentage"].as_f64().is_some() {
+                    let p = st["progressInPercentage"].as_f64().unwrap_or(0.0) as f32 / 100.0;
+                    ui.add(egui::ProgressBar::new(p).show_percentage());
+                    ui.label(format!(
+                        "Verstrichen {}  ·  Rest {}  ·  bis Entnahme {}",
+                        hms(&st["timePrintingElapsed"]),
+                        hms(&st["timeEstimatedUntilFinished"]),
+                        hms(&st["timeEstimatedUntilSystemCooldownFinished"])
+                    ));
+                }
+                ui.horizontal(|ui| {
+                    if printing && ui.button("Druck abbrechen…").clicked() {
+                        self.confirm = Some(Confirm::Abort);
+                    }
+                    if !printing && st["success"].as_bool().is_some() && ui.button("Fertig bestätigen").clicked() {
+                        self.action(ctx, "Fertig bestätigen", |ip| post(ip, "lss/printagent/acknowledge-finish", b"ACKNOWLEDGE_FINISH", "text/plain", 10));
+                    }
+                });
+            }
+            if snap.meta.is_some() {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Druckjob-Speicher").strong());
+                    if let Some(b) = snap.free_bytes {
+                        ui.label(format!("frei {:.1} GB", b / 1e9));
+                    }
+                    if ui.button("Hochladen…").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("Druckjob", &["amprint"]).pick_file() {
+                            let mid = crate::amprint::read_file(&p).map(|l| l.job.material_id).ok();
+                            if mid.is_some_and(|m| m != material_id) {
+                                *self.msg.lock().unwrap() = format!("Achtung: Job hat Material-ID {}, gewählt ist {material_id}. Wird trotzdem hochgeladen.", mid.unwrap_or(0));
+                            }
+                            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            self.action(ctx, "Hochladen", move |ip| {
+                                let data = std::fs::read(&p).map_err(|e| e.to_string())?;
+                                post(ip, &format!("common/printjobstorage/upload?filename={}", enc(&name)), &data, "application/octet-stream", 600)
+                            });
+                            self.last_poll = None;
+                        }
+                    }
+                });
+                egui::Grid::new("lan_jobs").striped(true).num_columns(4).show(ui, |ui| {
+                    ui.label("Name");
+                    ui.label("Schichten");
+                    ui.label("Material");
+                    ui.label("");
+                    ui.end_row();
+                    for j in &snap.jobs {
+                        ui.label(&j.name);
+                        ui.label(&j.layers);
+                        ui.label(&j.material);
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Drucken…").clicked() {
+                                self.confirm = Some(Confirm::Start(j.name.clone()));
+                            }
+                            if ui.small_button("Entfernen…").clicked() {
+                                self.confirm = Some(Confirm::Remove(j.name.clone()));
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            }
+            if let Some(img) = &snap.camera {
+                let tex = self.tex.get_or_insert_with(|| ctx.load_texture("lan_cam", img.clone(), Default::default()));
+                tex.set(img.clone(), Default::default());
+                let w = ui.available_width().min(520.0);
+                let h = w * img.size[1] as f32 / img.size[0].max(1) as f32;
+                ui.image((tex.id(), egui::vec2(w, h)));
+            }
+            drop(snap);
+            let m = self.msg.lock().unwrap().clone();
+            if !m.is_empty() {
+                ui.separator();
+                ui.label(m);
+            }
+            ui.label(egui::RichText::new("Nach dem Central-Code nachgebaut, mit einem echten Drucker noch nicht getestet.").small().weak());
+        });
+        self.open = open;
+        if let Some(c) = self.confirm.clone() {
+            let text = match &c {
+                Confirm::Start(n) => format!("Druck „{n}“ auf {} starten?", self.ip),
+                Confirm::Abort => format!("Laufenden Druck auf {} wirklich abbrechen?", self.ip),
+                Confirm::Remove(n) => format!("„{n}“ vom Drucker {} löschen?", self.ip),
+            };
+            egui::Modal::new(egui::Id::unique("lan_confirm")).show(ctx, |ui| {
+                ui.label(egui::RichText::new(text).strong());
+                ui.horizontal(|ui| {
+                    if ui.button("Ja").clicked() {
+                        match c.clone() {
+                            Confirm::Start(n) => self.action(ctx, "Druck starten", move |ip| post(ip, "lss/printagent/start", n.as_bytes(), "text/plain", 30)),
+                            Confirm::Abort => self.action(ctx, "Druck abbrechen", |ip| post(ip, "lss/printagent/abort", b"ABORT", "text/plain", 30)),
+                            Confirm::Remove(n) => self.action(ctx, "Entfernen", move |ip| post(ip, &format!("common/printjobstorage/remove?filename={}", enc(&n)), b"", "text/plain", 30)),
+                        }
+                        self.confirm = None;
+                        self.last_poll = None;
+                    }
+                    if ui.button("Nein").clicked() {
+                        self.confirm = None;
+                    }
+                });
+            });
+        }
+        self.ip != ip_before
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn job_list_and_encoding() {
+        let v: Value = serde_json::json!([{"jobName": "Lampe", "numberOfLayers": 700, "materialConfigID": "190101", "absolutePath": "/x/Lampe.amprint"}]);
+        let j = parse_jobs(&v);
+        assert_eq!(j[0], JobMeta { name: "Lampe".into(), layers: "700".into(), material: "190101".into() });
+        assert_eq!(enc("Teil 1.amprint"), "Teil%201.amprint");
+    }
+
+    /// Tiny HTTP mock: answers one request with `body` and returns what it received.
+    fn mock(body: &'static str) -> (u16, std::thread::JoinHandle<String>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut head = String::new();
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                if line.to_lowercase().starts_with("content-length:") {
+                    len = line[15..].trim().parse().unwrap();
+                }
+                if line == "\r\n" {
+                    break;
+                }
+                head.push_str(&line);
+            }
+            let mut b = vec![0; len];
+            r.read_exact(&mut b).unwrap();
+            write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            head + &String::from_utf8_lossy(&b)
+        });
+        (port, h)
+    }
+
+    #[test]
+    fn rest_calls_against_mock() {
+        let (port, h) = mock(r#"{"familyName":"S2","moduleName":"LSS","uniqueName":"S2-001"}"#);
+        let v = agent(5).get(format!("http://127.0.0.1:{port}/common/machinemeta")).call().unwrap().body_mut().read_to_string().unwrap();
+        let v: Value = serde_json::from_str(&v).unwrap();
+        assert_eq!(v["moduleName"], "LSS");
+        assert!(h.join().unwrap().starts_with("GET /common/machinemeta"));
+        let (port, h) = mock("true");
+        let r = agent(5)
+            .post(format!("http://127.0.0.1:{port}/common/printjobstorage/upload?filename={}", enc("a b.amprint")))
+            .header("Content-Type", "application/octet-stream")
+            .send(&b"PK\x03\x04"[..])
+            .unwrap()
+            .body_mut()
+            .read_to_string()
+            .unwrap();
+        assert_eq!(r, "true");
+        let req = h.join().unwrap();
+        assert!(req.starts_with("POST /common/printjobstorage/upload?filename=a%20b.amprint"), "{req}");
+        assert!(req.ends_with("PK\u{3}\u{4}"));
+    }
+}

@@ -4,6 +4,7 @@
 mod amprint;
 mod editor;
 mod geom;
+mod lan;
 mod launcher;
 mod nest;
 mod orient;

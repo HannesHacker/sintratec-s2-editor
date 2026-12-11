@@ -251,11 +251,12 @@ pub struct Prefs {
     pub recent: Vec<String>,
     pub advanced: bool,
     pub auto_update: bool,
+    pub printer_ip: String,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { dark: true, accent: [0x10, 0xB9, 0x81], recent: Vec::new(), advanced: false, auto_update: true }
+        Prefs { dark: true, accent: [0x10, 0xB9, 0x81], recent: Vec::new(), advanced: false, auto_update: true, printer_ip: String::new() }
     }
 }
 

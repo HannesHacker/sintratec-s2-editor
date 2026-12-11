@@ -11,6 +11,7 @@ use crate::settings::{self, NestRotation, OrientProfile, Prefs, Settings};
 use crate::slice::{self, SliceResult};
 use crate::theme;
 use crate::update;
+use crate::lan;
 use crate::view3d::{self, Camera, TriBatch};
 use eframe::egui::{self, Align, Color32, Key, Layout, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 use std::collections::BTreeSet;
@@ -131,6 +132,7 @@ pub struct Editor {
     frame: u64,
     updater: update::Updater,
     update_checked: bool,
+    lan: lan::LanWindow,
 }
 
 impl Editor {
@@ -180,6 +182,7 @@ impl Editor {
             frame: 0,
             updater: update::Updater::default(),
             update_checked: false,
+            lan: lan::LanWindow::new(String::new()),
         };
         if screenshot.is_some() {
             // The check picture shows the prepare view with sample shapes.
@@ -680,6 +683,7 @@ impl Editor {
         self.poll();
         if !self.update_checked {
             self.update_checked = true;
+            self.lan.ip = self.prefs.printer_ip.clone();
             update::cleanup_old();
             if self.prefs.auto_update && self.screenshot.is_none() {
                 self.updater.check(&ctx, false);
@@ -704,6 +708,10 @@ impl Editor {
         egui::Panel::top("update").frame(egui::Frame::new()).show(ui, |ui| {
             install = matches!(self.updater.banner(ui, accent), update::Action::Install);
         });
+        if self.lan.show(&ctx, self.proj.settings.material_id as u32) {
+            self.prefs.printer_ip = self.lan.ip.clone();
+            self.prefs.save();
+        }
         if install {
             if !self.proj.insts.is_empty() {
                 let ask = self.proj.path.is_none();
@@ -822,6 +830,9 @@ impl Editor {
                             self.start_slice(ctx);
                         }
                     }
+                }
+                if theme::icon_button(ui, "🖧", self.lan.open, "Drucker im Netzwerk").clicked() {
+                    self.lan.open = !self.lan.open;
                 }
                 if theme::icon_button(ui, if self.prefs.dark { "☀" } else { "🌙" }, false, "Hell / Dunkel").clicked() {
                     self.prefs.dark = !self.prefs.dark;

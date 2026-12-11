@@ -1,13 +1,14 @@
 [package]
 name = "central2-launcher"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [dependencies]
 crc32fast = "1.5.6"
 eframe = "0.37"
 egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+mdns-sd = "0.22.1"
 quick-xml = "0.38"
 rfd = "0.18.0"
 serde = { version = "1.0.229", features = ["derive"] }
