@@ -62,6 +62,7 @@ Bei jedem Push baut GitHub Actions die Programme für Windows und macOS automati
 
 - `app/`: Rust-Quellcode der App (Druckjob-Editor und Launcher), bauen mit `cargo build --release` in `app/`
 - `prompts/`: die Prompts für Craft Anything, in Reihenfolge nummeriert
+- `docs/central-menues.md`: alle Menüs, Profile und Optionen der Original-Central 2
 - `docs/anleitung-macos.md`: Anleitung für den Mac
 - `docs/amprint-format.md`: Aufbau des `.amprint`-Formats
 - `tools/amprint.py`: Python-Werkzeug zum Lesen, Schreiben und Prüfen von `.amprint`
