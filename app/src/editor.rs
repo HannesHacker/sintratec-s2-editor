@@ -1785,7 +1785,8 @@ impl Editor {
 
     /// Parts, build height, layers, packing density, time, powder kg, parts g — all after the
     /// shrink compensation, as the slicer will print them.
-    fn metrics(&self) -> (usize, f64, usize, f64, f64, f64, f64) {
+    #[allow(clippy::type_complexity)]
+    fn metrics(&self) -> (usize, f64, usize, f64, f64, f64, f64, f64) {
         let ids = self.job_insts();
         let s = &self.proj.settings;
         let (mut lo, mut hi, mut vol) = (f64::MAX, 0.0f64, 0.0);
@@ -1797,7 +1798,7 @@ impl Editor {
             vol += self.proj.defs[inst.def].volume * inst.scale.powi(3);
         }
         if ids.is_empty() {
-            return (0, 0.0, 0, 0.0, 0.0, 0.0, 0.0);
+            return (0, 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0.0);
         }
         // Shrink compensation: each part grows from its own bottom, X/Y around its centre.
         let lo = lo.max(0.0);
@@ -1807,25 +1808,23 @@ impl Editor {
         let area = PI * (s.build_diameter / 2.0).powi(2);
         let density = if hi > 0.0 { vol / (area * hi) } else { 0.0 };
         let part_g = vol / 1000.0 * s.part_density;
-        // ponytail: estimated model; exposure length ≈ part volume / (hatch spacing × layer height).
-        let burn = vol / (s.hatch_spacing * s.layer_thickness);
-        let time = layers as f64 * s.recoat_s + burn / s.scan_speed_mm_s.max(1.0);
-        // The recoater fills the whole powder area of the build module (Ø 160 / 220 mm), not just
-        // the recommended part area; ponytail: no feed reserve (Central's value is not known).
+        // Time and powder the way Central counts them: besides the part layers the machine heats
+        // up, lays a hot bed, insulates the top and cools down, and all of that needs powder too.
+        let est = print_estimate(s, layers, density, hi);
         let powder_area = PI * (s.powder_diameter.max(s.build_diameter) / 2.0).powi(2);
-        let powder_kg = powder_area * (hi + s.top_gap) / 1000.0 * s.powder_density / 1000.0;
-        (ids.len(), hi, layers, density, time, powder_kg, part_g)
+        let powder_kg = powder_area * est.powder_height_mm / 1000.0 * s.powder_density / 1000.0;
+        (ids.len(), hi, layers, density, est.print_min() * 60.0, powder_kg, part_g, est.cooldown_min * 60.0)
     }
 
     fn info_box(&self, ui: &mut egui::Ui, rect: Rect) {
-        let (n, h, layers, dens, t, kg, part_g) = self.metrics();
+        let (n, h, layers, dens, t, kg, part_g, cool) = self.metrics();
         let dark = self.prefs.dark;
         let p = theme::palette(dark);
         let unplaced = self.nest_info.as_ref().map(|r| r.unplaced.len()).unwrap_or(0);
         let severe = self.issues.iter().filter(|i| i.severe).count();
         let extra = (unplaced > 0) as usize + (severe > 0) as usize;
         let w = 300.0;
-        let hgt = 270.0 + 22.0 * extra as f32;
+        let hgt = 300.0 + 22.0 * extra as f32;
         let r = Rect::from_min_size(Pos2::new(rect.right() - w - 16.0, rect.bottom() - hgt - 16.0), Vec2::new(w, hgt));
         ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
             let fill = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), 225);
@@ -1845,7 +1844,14 @@ impl Editor {
                     ui.label(egui::RichText::new("Dichte").color(p.muted));
                     ui.add(egui::ProgressBar::new(dens as f32).desired_width(100.0).text(format!("{:.1} %", dens * 100.0)));
                     ui.end_row();
-                    row(ui, "⏱", "Druckzeit", format!("≈ {}", hms(t)));
+                    ui.label(egui::RichText::new("⏱").color(theme::ACCENT));
+                    ui.label(egui::RichText::new("Druckzeit").color(p.muted)).on_hover_text("Maschine belegt: Aufheizen, Heißbett, Teile-Schichten und Isolierschichten oben. Berechnet wie in Central.");
+                    ui.label(egui::RichText::new(format!("≈ {}", hms(t))).font(theme::bold(13.0)));
+                    ui.end_row();
+                    ui.label(egui::RichText::new("❄").color(theme::ACCENT));
+                    ui.label(egui::RichText::new("bis Entnahme").color(p.muted)).on_hover_text("Druckzeit plus Abkühlen im Bauraum, danach können die Teile heraus.");
+                    ui.label(egui::RichText::new(format!("≈ {}", hms(t + cool))).font(theme::bold(13.0)));
+                    ui.end_row();
                     row(ui, "⚖", "Teilegewicht", format!("≈ {part_g:.0} g"));
                     row(ui, "▤", "Pulver im Bauraum", format!("≈ {kg:.2} kg"));
                     // Fresh powder a job uses up: the fresh share of the fill, at least the parts.
@@ -1932,8 +1938,6 @@ impl Editor {
         } else {
             q.count.max(1)
         };
-        let part_vol = self.proj.defs[d].volume * base.scale.powi(3);
-        let other_vol: f64 = others.iter().map(|o| o.mesh.volume() * nest::det(&o.rot).abs()).sum();
         let scale = base.scale;
         const BIG: usize = 1 << 40;
         self.task = Some(spawn("Menge", ctx, move |cancel, prog| {
@@ -1966,10 +1970,8 @@ impl Editor {
                 }
                 job_no = if round == 0 { next_job } else { job_no + 1 };
             }
-            let first = per_job.first().map(|p| p.1).unwrap_or(0);
             let layers = (height / s.layer_thickness).ceil();
-            let vol = first as f64 * part_vol + if round_zero_has_others(fill, keep) { other_vol } else { 0.0 };
-            let time_s = layers * s.recoat_s + vol / (s.hatch_spacing * s.layer_thickness) / s.scan_speed_mm_s.max(1.0);
+            let time_s = print_estimate(&s, layers as usize, density, height).print_min() * 60.0;
             Outcome::Qty(Box::new(QtyResult { def: d, fill, scale, placements: out, per_job, first_job, unfit: remaining.len(), density, height, time_s, replace: !fill, requested: count }))
         }));
     }
@@ -2141,11 +2143,16 @@ impl Editor {
             let burn_mm = if self.preview_imported { burn * s.scale_um_per_unit / 1000.0 } else { burn };
             (job.layers.len(), burn_mm, job.name.clone())
         };
-        let est = layers as f64 * s.recoat_s + burn_mm / s.scan_speed_mm_s.max(1.0);
+        let height = layers as f64 * s.layer_thickness;
+        let area = PI * (s.build_diameter * s.scale_xy / 2.0).powi(2);
+        let dens = if height > 0.0 { (burn_mm * s.hatch_spacing * s.layer_thickness / (area * height)).min(1.0) } else { 0.0 };
+        let pe = print_estimate(&s, layers, dens, height);
+        let est = pe.print_min() * 60.0;
         ui.label(format!("Name: {name}"));
         ui.label(format!("Schichten: {layers}"));
         ui.label(format!("Belichtung gesamt: {:.1} m", burn_mm / 1000.0));
         ui.label(format!("Zeit (geschätzt): {}", hms(est)));
+        ui.label(format!("bis Entnahme: {}", hms(est + pe.cooldown_min * 60.0)));
         if self.preview_imported {
             ui.separator();
             if ui.button("Selbsttest: unverändert neu schreiben").on_hover_text("Payload und Prüfsumme müssen bitgleich sein").clicked() {
@@ -2383,6 +2390,14 @@ const HATCH: Color32 = Color32::from_rgb(240, 160, 40);
 const CONTOUR: Color32 = Color32::from_rgb(60, 170, 255);
 const JUMP: Color32 = Color32::from_rgb(130, 130, 130);
 
+/// Central's print program for the chosen profile: time and powder height incl. heat-up,
+/// hot bed, top insulation and cooldown. `density` is a fraction, `job_mm` the part height.
+fn print_estimate(s: &Settings, layers: usize, density: f64, job_mm: f64) -> profiles::Estimate {
+    let prof = profiles::by_id(s.profile_id as u32).or_else(|| profiles::by_id(190101)).expect("default profile");
+    let area = PI * (s.build_diameter * s.scale_xy / 2.0).powi(2);
+    prof.program().estimate(layers, density, area, job_mm)
+}
+
 fn shot_view() -> String {
     std::env::var("S2_SHOT").unwrap_or_default()
 }
@@ -2459,10 +2474,6 @@ struct QtyResult {
     time_s: f64,
     replace: bool,
     requested: usize,
-}
-
-fn round_zero_has_others(fill: bool, keep: bool) -> bool {
-    !fill || keep
 }
 
 const COPY_MENU: [(&str, &str); 7] = [
