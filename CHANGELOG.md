@@ -2,6 +2,13 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
+## v0.2.3
+
+- **Gewicht und Pulvermenge korrigiert:** Die Pulvermenge rechnet jetzt mit der ganzen Pulverfläche des Baumoduls (Ø 160 bzw. 220 mm) statt mit dem kleineren empfohlenen Bereich (Ø 130 mm) und mit der Schüttdichte des Profils (PA12 0,40 g/cm³). Vorher war sie um etwa ein Drittel zu niedrig.
+- **Neu: Teilegewicht** in der Infobox (Volumen × Teildichte, PA12 0,98 g/cm³).
+- Bauhöhe, Schichten, Packungsdichte, Gewicht und Druckzeit berücksichtigen den Schwundausgleich, also die Teile so, wie sie gedruckt werden.
+- Weiterhin eine Schätzung: Die Zuführ-Reserve, die die Central zusätzlich einplant, ist nicht bekannt und nicht enthalten.
+
 ## v0.2.2
 
 - **Auf Drucker hochladen:** Neuer Knopf neben „Exportieren .amprint“. Er schickt den gesliceten Druckjob direkt an den Drucker, der unter 🖧 gewählt ist, ohne ihn vorher als Datei zu speichern. Das Ergebnis erscheint im Druckerfenster, dort kann der Druck dann gestartet werden.
