@@ -2,6 +2,10 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
+## v0.2.5
+
+- **Mac: richtige App statt Terminal:** Die Mac-Version kommt als „S2 Druckjob-Editor.app“. Sie startet per Doppelklick ohne Terminal-Fenster, und das Schließen eines Terminals beendet den Editor nicht mehr. Wer 0.2.0 bis 0.2.4 auf dem Mac hat, lädt die App einmal neu herunter (siehe Mac-Anleitung).
+
 ## v0.2.4
 
 - **Drucker und Reinigungsstation gespeichert:** Im Druckerfenster (🖧) gibt es zwei Adressen, eine für den Drucker (Lasermodul) und eine für die Reinigungsstation (MHS). Beide bleiben gespeichert. Die Netzwerksuche erkennt, welches Gerät was ist, und trägt die Adressen selbst ein. Für die Reinigungsstation wird der Status angezeigt.

@@ -13,25 +13,22 @@ Auf dem Mac ist nur der **Druckjob-Editor** sinnvoll. Der zweite Programmteil, d
 ## Weg A: Fertiges Programm herunterladen (ohne Programmieren)
 
 1. Die Seite [Releases](https://github.com/HannesHacker/sintratec-s2-editor/releases) öffnen und beim neuesten Eintrag unter **Assets** die Datei `S2-Druckjob-Editor-macOS.tar.gz` herunterladen.
-2. Im Finder unter **Downloads** auf die Datei doppelklicken. Es entsteht die Datei `s2-druckjob-editor`.
-3. Die Datei an einen festen Ort verschieben, z. B. in einen neuen Ordner `Programme/S2 Editor` in deinem Benutzerordner.
-4. **Terminal** öffnen (Cmd+Leertaste, „Terminal“ tippen, Enter).
-5. Das Programm freigeben. Das Programm ist nicht von Apple signiert, deshalb blockiert macOS es sonst mit „kann nicht geöffnet werden, da der Entwickler nicht verifiziert werden kann“. Tippe `xattr -c ` (mit Leerzeichen am Ende), ziehe dann die Datei `s2-druckjob-editor` aus dem Finder ins Terminal-Fenster und drücke Enter. Danach dasselbe mit `chmod +x `:
+2. Im Finder unter **Downloads** auf die Datei doppelklicken. Es entsteht die App **S2 Druckjob-Editor** (ab Version 0.2.5; daneben liegt noch die lose Datei `s2-druckjob-editor`, die du nicht brauchst).
+3. Die App in den Ordner **Programme** ziehen.
+4. Erster Start: Die App ist nicht von Apple signiert. **Rechtsklick → Öffnen** und im Dialog nochmals **Öffnen** wählen. Kommt nur „kann nicht geöffnet werden“: **Systemeinstellungen → Datenschutz & Sicherheit**, ganz nach unten scrollen und bei „S2 Druckjob-Editor wurde blockiert“ auf **Trotzdem öffnen** klicken. Alternativ im Terminal:
 
 ```bash
-xattr -c ~/Programme/S2\ Editor/s2-druckjob-editor
-chmod +x ~/Programme/S2\ Editor/s2-druckjob-editor
+xattr -cr "/Applications/S2 Druckjob-Editor.app"
 ```
 
-6. Starten: Doppelklick auf `s2-druckjob-editor` im Finder. Es öffnet sich zuerst ein Terminal-Fenster und kurz danach der Editor. Das Terminal-Fenster bitte offen lassen, solange du arbeitest; es zeigt bei Problemen Meldungen an.
+5. Danach startet die App per Doppelklick wie jede andere, **ohne Terminal-Fenster**. Beim ersten Suchen nach dem Drucker fragt macOS, ob die App auf das lokale Netzwerk zugreifen darf: **Erlauben**.
 
-Kommt beim Doppelklick trotzdem eine Warnung: **Systemeinstellungen → Datenschutz & Sicherheit**, ganz nach unten scrollen und bei „s2-druckjob-editor wurde blockiert“ auf **Trotzdem öffnen** klicken.
+**Updates:** Der Editor meldet neue Versionen beim Start selbst. „Jetzt aktualisieren“ tauscht das Programm in der App aus und startet neu.
 
-**Updates:** Ab Version 0.2.0 meldet der Editor neue Versionen beim Start selbst. „Jetzt aktualisieren“ tauscht die Programmdatei aus und startet neu, die Schritte 1 bis 5 sind dann nicht mehr nötig.
+**Von 0.2.0 bis 0.2.4 umsteigen:** Diese Versionen waren noch eine lose Datei, bei der ein Terminal-Fenster mit aufging (und das Schließen des Terminals beendete den Editor). Einmal die App wie oben herunterladen, die alte Datei `s2-druckjob-editor` löschen.
 
-**Bequemer starten:** Datei im Finder mit Rechtsklick → **Alias erzeugen**, den Alias auf den Schreibtisch oder ins Dock ziehen.
+**Bequemer starten:** Die App aus dem Programme-Ordner ins Dock ziehen.
 
-**Neue Version:** Schritte 1 bis 5 mit der neuen Datei wiederholen und die alte Datei ersetzen.
 
 ## Weg B: Aus dem Quellcode bauen (Apple-Chip und Intel)
 
