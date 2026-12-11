@@ -15,7 +15,7 @@ Die App ist in Rust (egui) geschrieben. Dieses Repository enthält den App-Code,
 
 Der Dateiname muss „Editor“ enthalten, sonst startet der Central Launcher (siehe unten).
 
-**macOS:** Unter **Assets** `S2-Druckjob-Editor-macOS.tar.gz` herunterladen und der Anleitung [docs/anleitung-macos.md](docs/anleitung-macos.md) folgen (Weg A). Das Programm ist nicht von Apple signiert und muss beim ersten Start einmal freigegeben werden.
+**macOS:** Unter **Assets** `S2-Druckjob-Editor-macOS.tar.gz` herunterladen, entpacken und die App **S2 Druckjob-Editor** in den Programme-Ordner ziehen. Beim ersten Start Rechtsklick → Öffnen, weil die App nicht von Apple signiert ist. Details: [docs/anleitung-macos.md](docs/anleitung-macos.md) (Weg A).
 
 **Updates:** Ab Version 0.2.0 sucht der Editor beim Start nach einer neuen Version und zeigt oben einen Hinweis. „Jetzt aktualisieren“ lädt sie, prüft die Prüfsumme und startet neu. Unter „Was ist neu?“ steht die Beschreibung der Version. Von Hand prüfen: **Datei → Nach Updates suchen**. Wer noch 0.1.0 hat, lädt 0.2.0 oder neuer einmal wie oben herunter.
 

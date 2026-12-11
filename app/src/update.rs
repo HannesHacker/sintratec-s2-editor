@@ -178,7 +178,10 @@ fn untar_single(data: &[u8]) -> Result<Vec<u8>, String> {
     if !ok.success() {
         return Err("Entpacken fehlgeschlagen".into());
     }
-    let bin = std::fs::read(dir.join("s2-druckjob-editor")).map_err(|e| format!("Programmdatei im Archiv fehlt: {e}"));
+    // Since 0.2.5 the archive holds "S2 Druckjob-Editor.app"; the loose file stays for older versions.
+    let inner = dir.join("S2 Druckjob-Editor.app").join("Contents").join("MacOS").join("s2-druckjob-editor");
+    let path = if inner.exists() { inner } else { dir.join("s2-druckjob-editor") };
+    let bin = std::fs::read(path).map_err(|e| format!("Programmdatei im Archiv fehlt: {e}"));
     let _ = std::fs::remove_dir_all(&dir);
     bin
 }
