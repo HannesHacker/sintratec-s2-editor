@@ -252,12 +252,26 @@ impl Editor {
         matches!(&self.sliced, Some((_, r, s)) if *r == self.rev && *s == self.proj.settings)
     }
 
+    /// Name of the print job: the loaded STL/3MF file name ("Halter"), with several different
+    /// parts "Halter + 2 weitere"; without parts the project name, else "printJob".
     fn job_name(&self) -> String {
-        self.proj
-            .path
-            .as_ref()
-            .and_then(|p| Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| "printJob".into())
+        let mut names: Vec<&str> = Vec::new();
+        for i in self.job_insts() {
+            let n = self.proj.defs[self.proj.insts[i].def].name.as_str();
+            if !n.is_empty() && !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        match names.len() {
+            0 => self
+                .proj
+                .path
+                .as_ref()
+                .and_then(|p| Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| "printJob".into()),
+            1 => names[0].to_string(),
+            n => format!("{} + {} weitere", names[0], n - 1),
+        }
     }
 
     /// Puts the lowest point of a copy back on the floor margin (keeps X/Y).
