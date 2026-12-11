@@ -2,6 +2,11 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
+## v0.2.4
+
+- **Drucker und Reinigungsstation gespeichert:** Im Druckerfenster (🖧) gibt es zwei Adressen, eine für den Drucker (Lasermodul) und eine für die Reinigungsstation (MHS). Beide bleiben gespeichert. Die Netzwerksuche erkennt, welches Gerät was ist, und trägt die Adressen selbst ein. Für die Reinigungsstation wird der Status angezeigt.
+- **Hochladen direkt:** „Auf Drucker hochladen“ schickt den Job sofort an den gespeicherten Drucker, ohne dass sich ein Fenster öffnet. Das Ergebnis steht unten in der Statuszeile.
+
 ## v0.2.3
 
 - **Gewicht und Pulvermenge korrigiert:** Die Pulvermenge rechnet jetzt mit der ganzen Pulverfläche des Baumoduls (Ø 160 bzw. 220 mm) statt mit dem kleineren empfohlenen Bereich (Ø 130 mm) und mit der Schüttdichte des Profils (PA12 0,40 g/cm³). Vorher war sie um etwa ein Drittel zu niedrig.

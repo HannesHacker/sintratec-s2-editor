@@ -149,10 +149,33 @@ enum Confirm {
     Remove(String),
 }
 
+/// A found device: name, IPv4, true for the material handling / cleaning station (MHS).
+pub type Found = (String, String, bool);
+
+/// Asks each found address what it is: moduleName "MHS"/"Material Handling Module" is the
+/// cleaning station, anything else (LSS / Fusion Module) the printer.
+pub fn classify(list: Vec<(String, String)>) -> Vec<Found> {
+    list.into_iter()
+        .map(|(name, ip)| {
+            let module = get_json(&ip, "common/machinemeta").ok().and_then(|m| m["moduleName"].as_str().map(str::to_string)).unwrap_or_default();
+            let mhs = is_mhs(&module);
+            (name, ip, mhs)
+        })
+        .collect()
+}
+
+pub fn is_mhs(module_name: &str) -> bool {
+    let m = module_name.to_lowercase();
+    m.contains("mhs") || m.contains("material")
+}
+
 pub struct LanWindow {
     pub open: bool,
     pub ip: String,
-    found: Arc<Mutex<Option<Result<Vec<(String, String)>, String>>>>,
+    /// Material handling / cleaning station.
+    pub mhs_ip: String,
+    mhs_info: Arc<Mutex<String>>,
+    found: Arc<Mutex<Option<Result<Vec<Found>, String>>>>,
     searching: bool,
     snap: Arc<Mutex<Snapshot>>,
     busy: Arc<Mutex<bool>>,
@@ -167,6 +190,8 @@ impl LanWindow {
         LanWindow {
             open: false,
             ip,
+            mhs_ip: String::new(),
+            mhs_info: Default::default(),
             found: Default::default(),
             searching: false,
             snap: Default::default(),
@@ -185,9 +210,20 @@ impl LanWindow {
         *self.busy.lock().unwrap() = true;
         self.last_poll = Some(Instant::now());
         let (ip, snap, busy, ctx) = (self.ip.clone(), self.snap.clone(), self.busy.clone(), ctx.clone());
+        let (mhs_ip, mhs_info) = (self.mhs_ip.trim().to_string(), self.mhs_info.clone());
         std::thread::spawn(move || {
             let s = snapshot(&ip);
             *snap.lock().unwrap() = s;
+            if !mhs_ip.is_empty() {
+                let info = match get_json(&mhs_ip, "common/machinemeta") {
+                    Ok(m) => {
+                        let mcu = get_json(&mhs_ip, "common/mcu/status").ok().map(|v| v["mcuState"].as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_else(|| "–".into());
+                        format!("{} · {} · Steuerung: {mcu}", m["uniqueName"].as_str().unwrap_or("–"), m["moduleName"].as_str().unwrap_or("–"))
+                    }
+                    Err(e) => format!("nicht erreichbar: {e}"),
+                };
+                *mhs_info.lock().unwrap() = info;
+            }
             *busy.lock().unwrap() = false;
             ctx.request_repaint();
         });
@@ -206,15 +242,22 @@ impl LanWindow {
         });
     }
 
-    /// Uploads a job built in memory (no file on disk) and opens the window to show the result.
-    pub fn upload_bytes(&mut self, ctx: &egui::Context, name: String, data: Vec<u8>) {
-        self.open = true;
+    /// Last result line ("Hochladen …" while running).
+    pub fn message(&self) -> String {
+        self.msg.lock().unwrap().clone()
+    }
+
+    /// Uploads a job built in memory (no file on disk) to the saved printer address. Returns
+    /// false (and opens the window) when no printer is set yet.
+    pub fn upload_bytes(&mut self, ctx: &egui::Context, name: String, data: Vec<u8>) -> bool {
         if self.ip.trim().is_empty() {
-            *self.msg.lock().unwrap() = "Bitte zuerst einen Drucker suchen oder die IP-Adresse eingeben, dann erneut hochladen.".into();
-            return;
+            self.open = true;
+            *self.msg.lock().unwrap() = "Bitte zuerst den Drucker suchen oder seine IP-Adresse eingeben, dann erneut hochladen.".into();
+            return false;
         }
         self.action(ctx, "Hochladen", move |ip| post(ip, &format!("common/printjobstorage/upload?filename={}", enc(&name)), &data, "application/octet-stream", 600));
         self.last_poll = None;
+        true
     }
 
     /// `material_id`: the current profile, to warn before uploading a job for another material.
@@ -223,16 +266,22 @@ impl LanWindow {
         if !self.open {
             return false;
         }
-        let ip_before = self.ip.clone();
+        let ip_before = (self.ip.clone(), self.mhs_ip.clone());
         if self.last_poll.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) && !self.ip.trim().is_empty() {
             self.refresh(ctx);
         }
         ctx.request_repaint_after(Duration::from_secs(1));
         let mut open = self.open;
         egui::Window::new("Drucker im Netzwerk").open(&mut open).default_width(560.0).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("IP-Adresse");
+            egui::Grid::new("lan_ips").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                ui.label("Drucker (Lasermodul)");
                 ui.add(egui::TextEdit::singleline(&mut self.ip).desired_width(140.0).hint_text("z. B. 192.168.1.50"));
+                ui.end_row();
+                ui.label("Reinigungsstation (MHS)");
+                ui.add(egui::TextEdit::singleline(&mut self.mhs_ip).desired_width(140.0).hint_text("optional"));
+                ui.end_row();
+            });
+            ui.horizontal(|ui| {
                 if ui.button("Verbinden").clicked() {
                     self.last_poll = None;
                 }
@@ -241,25 +290,48 @@ impl LanWindow {
                     let (found, ctx2) = (self.found.clone(), ctx.clone());
                     *found.lock().unwrap() = None;
                     std::thread::spawn(move || {
-                        *found.lock().unwrap() = Some(discover(4));
+                        *found.lock().unwrap() = Some(discover(4).map(classify));
                         ctx2.request_repaint();
                     });
                 }
                 if self.searching {
                     ui.spinner();
                 }
+                ui.label(egui::RichText::new("Adressen werden gespeichert; Hochladen geht immer an den Drucker.").small().weak());
             });
-            if let Some(r) = self.found.lock().unwrap().clone() {
+            let found = self.found.lock().unwrap().clone();
+            if let Some(r) = found {
+                if self.searching {
+                    // First result: fill empty fields automatically.
+                    if let Ok(list) = &r {
+                        if self.ip.trim().is_empty() {
+                            if let Some(f) = list.iter().find(|f| !f.2) {
+                                self.ip = f.1.clone();
+                                self.last_poll = None;
+                            }
+                        }
+                        if self.mhs_ip.trim().is_empty() {
+                            if let Some(f) = list.iter().find(|f| f.2) {
+                                self.mhs_ip = f.1.clone();
+                            }
+                        }
+                    }
+                }
                 self.searching = false;
                 match r {
                     Ok(list) if list.is_empty() => {
-                        ui.label("Kein Sintratec-Drucker gefunden. IP-Adresse von Hand eingeben.");
+                        ui.label("Kein Sintratec-Gerät gefunden. IP-Adressen von Hand eingeben.");
                     }
                     Ok(list) => {
-                        for (name, ip) in list {
-                            if ui.button(format!("{name}  ({ip})")).clicked() {
-                                self.ip = ip;
-                                self.last_poll = None;
+                        for (name, ip, mhs) in list {
+                            let kind = if mhs { "Reinigungsstation" } else { "Drucker" };
+                            if ui.button(format!("{kind}: {name}  ({ip}) übernehmen")).clicked() {
+                                if mhs {
+                                    self.mhs_ip = ip;
+                                } else {
+                                    self.ip = ip;
+                                    self.last_poll = None;
+                                }
                             }
                         }
                     }
@@ -356,6 +428,11 @@ impl LanWindow {
                 ui.image((tex.id(), egui::vec2(w, h)));
             }
             drop(snap);
+            if !self.mhs_ip.trim().is_empty() {
+                ui.separator();
+                ui.label(egui::RichText::new("Reinigungsstation").strong());
+                ui.label(self.mhs_info.lock().unwrap().clone());
+            }
             let m = self.msg.lock().unwrap().clone();
             if !m.is_empty() {
                 ui.separator();
@@ -388,7 +465,7 @@ impl LanWindow {
                 });
             });
         }
-        self.ip != ip_before
+        (self.ip.clone(), self.mhs_ip.clone()) != ip_before
     }
 }
 
@@ -404,6 +481,8 @@ mod tests {
         let j = parse_jobs(&v);
         assert_eq!(j[0], JobMeta { name: "Lampe".into(), layers: "700".into(), material: "190101".into() });
         assert_eq!(enc("Teil 1.amprint"), "Teil%201.amprint");
+        assert!(is_mhs("MHS") && is_mhs("Material Handling Module"));
+        assert!(!is_mhs("LSS") && !is_mhs("Fusion Module"));
     }
 
     /// Tiny HTTP mock: answers one request with `body` and returns what it received.
