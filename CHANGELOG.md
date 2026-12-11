@@ -2,6 +2,10 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
+## v0.2.7
+
+- **Reinigungsstation ansehen:** Im Druckerfenster (🖧) hat die Reinigungsstation jetzt einen eigenen aufklappbaren Bereich mit online/offline, Zustand der Steuerung und allen Angaben, die das Gerät meldet (Name, Modul, Variante usw.), dazu das Kamerabild, falls sie eins hat. Sie wird auch abgefragt, wenn keine Drucker-Adresse eingetragen ist.
+
 ## v0.2.6
 
 - **Version wählen:** Unter Datei → „Version wählen…“ stehen alle veröffentlichten Versionen mit Datum und Beschreibung. Jede davon lässt sich mit einem Klick installieren, auch eine ältere, falls eine neue Version Probleme macht. Die Datei wird wie beim Update geprüft (Prüfsumme). Versionen vor 0.2.0 haben keine Prüfsumme und sind deshalb nicht auswählbar.
