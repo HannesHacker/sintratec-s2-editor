@@ -442,7 +442,7 @@ impl Editor {
             .into_iter()
             .map(|i| {
                 let inst = &self.proj.insts[i];
-                NestPart { id: i, def: inst.def, mesh: self.proj.defs[inst.def].mesh.clone(), rot: inst.matrix(), pos: inst.pos, locked: inst.locked }
+                NestPart { id: i, def: inst.def, mesh: Arc::new(slice::scale_centered(&self.proj.defs[inst.def].mesh, &self.proj.settings)), rot: inst.matrix(), pos: inst.pos, locked: inst.locked }
             })
             .collect();
         if parts.iter().all(|p| p.locked) {
@@ -479,7 +479,7 @@ impl Editor {
     }
 
     fn start_check(&mut self, ctx: &egui::Context) {
-        let parts: Vec<(usize, Mesh)> = self.job_insts().into_iter().map(|i| (i, self.proj.world_mesh(i))).collect();
+        let parts: Vec<(usize, Mesh)> = self.job_insts().into_iter().map(|i| (i, slice::scale_part(&self.proj.world_mesh(i), &self.proj.settings))).collect();
         let s = self.proj.settings.clone();
         let rev = self.rev;
         self.check_rev = rev;
@@ -1789,7 +1789,7 @@ impl Editor {
             return;
         };
         let base = self.proj.insts[src].clone();
-        let mesh = self.proj.defs[d].mesh.clone();
+        let mesh = Arc::new(slice::scale_centered(&self.proj.defs[d].mesh, &self.proj.settings));
         let mut s = self.proj.settings.clone();
         if q.fill && q.limit_height {
             s.build_height = (q.max_height + s.top_gap).min(s.build_height);
@@ -1803,7 +1803,7 @@ impl Editor {
                 .filter(|&i| fill || self.proj.insts[i].def != d || self.proj.insts[i].locked)
                 .map(|i| {
                     let inst = &self.proj.insts[i];
-                    NestPart { id: i, def: inst.def, mesh: self.proj.defs[inst.def].mesh.clone(), rot: inst.matrix(), pos: inst.pos, locked: true }
+                    NestPart { id: i, def: inst.def, mesh: Arc::new(slice::scale_centered(&self.proj.defs[inst.def].mesh, &self.proj.settings)), rot: inst.matrix(), pos: inst.pos, locked: true }
                 })
                 .collect()
         } else {
@@ -2237,15 +2237,20 @@ impl Editor {
             view3d::draw_volume(&painter, &view, s.build_diameter / 2.0, s.build_height, Color32::from_gray(90), Color32::from_rgba_unmultiplied(160, 190, 230, 50));
             view3d::draw_keepout(&painter, &view, &s);
             let lo = self.layer_lo.min(hi);
-            let total: usize = job.layers[lo..=hi].iter().map(|l| l.len()).sum();
-            let stride = (total / 250_000).max(1);
+            // Below the top layer only contours are drawn, always complete: thinning out segments
+            // would leave random dashes. With too many, whole layers are skipped instead.
+            let total: usize = job.layers[lo..=hi].iter().map(|l| l.iter().filter(|r| r.typ != TYPE_HATCH && r.power > 0).count()).sum();
+            let stride = (total / 300_000).max(1);
             let mut segs = Vec::new();
             for li in lo..=hi {
+                let full = li == hi;
+                if !full && (hi - li) % stride != 0 {
+                    continue;
+                }
                 let layer = &job.layers[li];
                 let z = z0 + li as f64 * h;
-                let full = li == hi;
                 let end = if full { self.play.min(layer.len()) } else { layer.len() };
-                for k in (1..end).step_by(if full { 1 } else { stride }) {
+                for k in 1..end {
                     let (a, b) = (&layer[k - 1], &layer[k]);
                     // below the top layer only contours, so the stack stays readable
                     if !visible(b) || (!full && (b.typ == TYPE_HATCH || b.power == 0)) {

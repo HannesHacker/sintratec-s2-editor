@@ -70,7 +70,8 @@ impl Grid {
                 let (x, y) = (-r + (i as f64 + 0.5) * v, -r + (j as f64 + 0.5) * v);
                 let outside = (x * x + y * y).sqrt() > rmax;
                 let in_keepout = s.keepout_enabled && s.keepout_diameter > 0.0
-                    && ((x - s.keepout_x).powi(2) + (y - s.keepout_y).powi(2)).sqrt() < s.keepout_diameter / 2.0 + half;
+                    // + half a voxel diagonal: cells are tested at their centre
+                    && ((x - s.keepout_x).powi(2) + (y - s.keepout_y).powi(2)).sqrt() < s.keepout_diameter / 2.0 + half + v * 0.71;
                 for k in 0..nz {
                     let z = (k as f64 + 0.5) * v;
                     let keep = in_keepout && z > s.keepout_z_from - half && z < s.keepout_z_to + half;

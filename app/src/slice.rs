@@ -37,6 +37,18 @@ pub fn scale_part(m: &Mesh, s: &Settings) -> Mesh {
     Mesh { tris: m.tris.iter().map(|t| [f(t[0]), f(t[1]), f(t[2])]).collect() }
 }
 
+/// Shrink compensation around the bounding-box centre, for nesting the grown part (the placed
+/// part then grows in place; the exact check afterwards uses `scale_part`).
+pub fn scale_centered(m: &Mesh, s: &Settings) -> Mesh {
+    if (s.scale_xy - 1.0).abs() < 1e-12 && (s.scale_z - 1.0).abs() < 1e-12 {
+        return m.clone();
+    }
+    let (lo, hi) = m.bounds();
+    let c = (lo + hi) * 0.5;
+    let f = |p: V3| V3 { x: c.x + (p.x - c.x) * s.scale_xy, y: c.y + (p.y - c.y) * s.scale_xy, z: c.z + (p.z - c.z) * s.scale_z };
+    Mesh { tris: m.tris.iter().map(|t| [f(t[0]), f(t[1]), f(t[2])]).collect() }
+}
+
 pub fn slice(parts: &[Mesh], s: &Settings, name: &str, cancel: &AtomicBool, progress: &mut dyn FnMut(f32)) -> Option<SliceResult> {
     let scaled: Vec<Mesh> = parts.iter().map(|m| scale_part(m, s)).collect();
     let parts = &scaled[..];
