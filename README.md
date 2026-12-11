@@ -56,7 +56,15 @@ Ohne Git geht es auch: auf GitHub **Code → Download ZIP**, entpacken, PowerShe
 
 **Mac:** Für macOS gibt es eine eigene Schritt-für-Schritt-Anleitung: [docs/anleitung-macos.md](docs/anleitung-macos.md) (fertiges Programm herunterladen oder aus dem Quellcode bauen, Tastenkürzel, häufige Probleme).
 
-Bei jedem Push baut GitHub Actions die Programme für Windows und macOS automatisch (unter Actions → letzter Lauf → Artifacts herunterladbar). Ein neues Release entsteht mit einem Tag, z. B. `git tag v0.2.0 && git push origin v0.2.0`.
+Bei jedem Push baut GitHub Actions die Programme für Windows und macOS automatisch (unter Actions → letzter Lauf → Artifacts herunterladbar).
+
+### Neue Version veröffentlichen
+
+Die App sucht beim Start nach dem neuesten Release und bietet das Update an (ab Prompt 05). So entsteht ein Release:
+
+1. In `app/Cargo.toml` die Version erhöhen, z. B. `version = "0.2.0"`, und pushen.
+2. Tag mit derselben Nummer setzen: `git tag v0.2.0 && git push origin v0.2.0`.
+3. GitHub Actions baut Windows und macOS, legt das Release mit den Programmen und Prüfsummen (`SHA256SUMS-*.txt`) an. Passt der Tag nicht zur Version in `Cargo.toml`, bricht der Build ab.
 
 ## Inhalt
 

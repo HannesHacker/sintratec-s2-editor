@@ -106,8 +106,42 @@ Rebuild reads `dev.config` and `settings.config`; the encrypted file is not read
 
 ## Slicing
 Cut planes at (k + 0.5) × layer height; layer 0 = first plane cutting a part (leading/trailing empty layers dropped).
-Hatch: global scan grid, spacing 0.128 mm, even–odd fill, boustrophedon. Contours closed (last = first).
-File units: (mm × 1000 + origin µm) / scale (µm per unit, default 1).
+Before slicing every part is scaled by the profile's shrink compensation (PA12 1.046 X/Y around the part's own
+centre, 1.020 Z from its bottom), so it stays where it was placed; the views show the unscaled part.
+Loops are re-oriented by nesting depth (outline counter-clockwise, hole clockwise), collinear points removed, then
+offset into the material with a miter offset (corner spikes limited; loops that vanish or flip are dropped):
+hatch region = outline − hatch inset (PA12 0.25 mm), contour = outline − contour offset (PA12 0.19 mm; S3 profiles
+add a 2nd contour). Hatch: global scan grid, spacing from the profile (PA12 0.130 mm), even–odd fill,
+boustrophedon, power/speed from the profile; contours with their own power/speed. Contours closed (last = first).
+**Checked against a Central 2 export (L-shaped test part, 2026-12-11):** axes are the STL axes (no mirroring),
+µm units, 40 mm → 41.84 mm and 5 mm → 51 layers, contour 0.19 mm and hatch 0.25 mm inside the part edge,
+spacing 130 µm, angles 45°/−45°, outline counter-clockwise — all as rebuilt.
+File units: (mm × 1000 + origin µm) / scale (µm per unit, default 1). Export check: every point inside the powder
+area of the build module (Ø 160 / 220 mm).
+
+## Print profiles (Central 2 code, `embedded.c.b.a.c.c.*`)
+All 26 material configurations (`profiles.rs`): System → build module → material → print mode. Choosing one sets
+material ID (= profile ID in the .amprint), layer height, recommended build area (nesting), powder area (export
+check), shrink scaling, sensor spot, hatch inset/spacing/power/speed, contour offsets/power/speed and densities.
+Not rebuilt: the extra heat rings of some exposure programs (25 %/9 000 000 rings, partly geometry dependent).
+
+## Update (GitHub releases)
+At start (switchable, 5 s timeout, silent on errors) and via Datei → Nach Updates suchen:
+GET api.github.com/repos/HannesHacker/sintratec-s2-editor/releases/latest; drafts/pre-releases and tags that are
+not vX.Y.Z are ignored; numeric compare with CARGO_PKG_VERSION. Asset "S2.Druckjob-Editor.exe" (Windows) or
+"S2-Druckjob-Editor-macOS.tar.gz" (macOS, unpacked with the system tar); download only from
+github.com/HannesHacker/sintratec-s2-editor/releases/…; size and SHA-256 from SHA256SUMS-<os>.txt must match.
+Install only after a click: project saved, running file renamed to "<name>.old", new file written under the
+running name (any name: "S2 Druckjob-Editor.exe", "Central Launcher.exe" …), restart with the same arguments;
+on failure the .old file is renamed back. A leftover .old is deleted at the next start.
+
+## Printer on the network (Central 2 code, untested with a real printer)
+mDNS browse "_http._tcp.local." for services containing "Sintratec_Remote_Machine" (4 s) or IP by hand (saved in
+prefs). REST http://ip:35997/: common/machinemeta, common/mcu/status, lss/printagent/status, printjobstorage
+listmetas / freespace, refreshed every 5 s while the window is open; upload (octet-stream, warns on another
+material ID), remove, lss/printagent/start (text = file name), abort ("ABORT"), acknowledge-finish
+("ACKNOWLEDGE_FINISH"); start, abort and remove only after a confirmation dialog. Camera picture from
+http://ip:4570/image_sinks/sinks/images/get_image.
 
 ## Orientation (estimated scoring, lower = better)
 Candidates: 20 largest planar normal clusters face-down + N Fibonacci directions (default 500); final Z rotation =
@@ -122,19 +156,15 @@ nearest the axis; XY search step 2 voxels. Random order swaps until the time lim
 triangle–triangle SAT intersections, vertex–triangle distance < gap, vertices outside/near the cylinder.
 
 ## Estimates (marked "geschätzt" in the app, editable)
-Recoat 10 s/layer, scan 3000 mm/s, powder bulk density 0.45 g/cm³.
+Recoat 10 s/layer, scan 3000 mm/s; densities from the profile's material (PA12 part 0.98, powder 0.40 g/cm³).
 
 ## Not built yet
 Cut and Measure tools (shown disabled), on-object drag handles (drag in the view with M/R/S instead; exact numbers
 in the field row), user-marked "Sichtfläche", 3MF <components>.
 
-## Sperrzylinder (keep-out cylinder)
-Requested by the person ("in der Original-Software ist im Bauraum ein Zylinder, in dem kein Bauteil sein darf").
-Its size and position were **not found** in Central 2's code: the jar has no build-volume geometry; the machine
-reports its own values at run time (HeatRingConfig: numberOfRings, outerRimRadius, ringOffset; build envelope:
-buildEnvelopeDiameter, buildEnvelopeHeight; temperatures "Center Cylinder", "Center Platform", "Table Rim").
-The real Lampe/printJob jobs have points from r = 0.17 mm to 66.4 mm, so no free centre shows there.
-Rebuild: settings group "Sperrzylinder" (on by default): centre X/Y 0/0, Ø 20 mm, height 0–180 mm — all **estimated**,
-editable. Nesting marks it forbidden (radius + gap/2); the exact check reports parts inside it (red) or closer
-than the part gap; the 3D views and the 2D layer view draw it in red.
-Side note: the real jobs reach r = 66.4 mm, beyond the 65 mm default bed radius used by the export check.
+## Sensorfleck (was "Sperrzylinder")
+Central 2 calls it "Sensor Spot Area" (check step "Checking Sensor Spot Area"): the pyrometer's measuring spot,
+Ø 22 mm at X = 62.5 mm, Y = 0, full height, identical in all 26 configurations. Central shows the pillar on the
++X side and its .amprint axes equal the STL axes, so the spot sits at +62.5 mm in the file too. Earlier versions
+used an estimate (Ø 20 mm at X = 55 mm). Nesting marks it forbidden (radius + gap/2); the exact check reports parts
+inside it (red) or closer than the part gap; the 3D views and the 2D layer view draw it in red.

@@ -32,15 +32,30 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/central2-launcher.exe "dist/S2 Druckjob-Editor.exe"
           Copy-Item target/release/central2-launcher.exe "dist/Central Launcher.exe"
+      - name: Tag passt zur Version in Cargo.toml (nur bei Tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} passt nicht zu Cargo.toml-Version $v" }
+      - name: Prüfsumme Windows
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash "dist/S2 Druckjob-Editor.exe" -Algorithm SHA256).Hash.ToLower()
+          "$h  S2.Druckjob-Editor.exe" | Out-File -Encoding ascii dist/SHA256SUMS-windows.txt
       - uses: actions/upload-artifact@v4
         with:
           name: S2-Druckjob-Editor-Windows
-          path: app/dist/*.exe
+          path: |
+            app/dist/*.exe
+            app/dist/SHA256SUMS-windows.txt
       - name: Release anlegen (nur bei Tag v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: app/dist/*.exe
+          files: |
+            app/dist/*.exe
+            app/dist/SHA256SUMS-windows.txt
 
   build-macos:
     runs-on: macos-latest
@@ -62,12 +77,17 @@ jobs:
           mkdir -p dist
           cp target/release/central2-launcher "dist/s2-druckjob-editor"
           tar -czf dist/S2-Druckjob-Editor-macOS.tar.gz -C dist s2-druckjob-editor
+          (cd dist && shasum -a 256 S2-Druckjob-Editor-macOS.tar.gz > SHA256SUMS-macos.txt)
       - uses: actions/upload-artifact@v4
         with:
           name: S2-Druckjob-Editor-macOS
-          path: app/dist/S2-Druckjob-Editor-macOS.tar.gz
+          path: |
+            app/dist/S2-Druckjob-Editor-macOS.tar.gz
+            app/dist/SHA256SUMS-macos.txt
       - name: Release ergänzen (nur bei Tag v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: app/dist/S2-Druckjob-Editor-macOS.tar.gz
+          files: |
+            app/dist/S2-Druckjob-Editor-macOS.tar.gz
+            app/dist/SHA256SUMS-macos.txt

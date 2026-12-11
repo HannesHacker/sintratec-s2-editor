@@ -38,9 +38,16 @@ pub enum NestRotation {
 #[serde(default)]
 pub struct Settings {
     pub process_name: String,
+    /// Central 2 print profile (material configuration) the values came from.
+    pub profile_id: f64,
     // Bauraum
     pub build_diameter: f64,
     pub build_height: f64,
+    /// Powder area of the build module: outside this nothing can be printed.
+    pub powder_diameter: f64,
+    /// Shrink compensation applied before slicing.
+    pub scale_xy: f64,
+    pub scale_z: f64,
     // Qualität
     pub layer_thickness: f64,
     pub material_id: f64,
@@ -48,12 +55,20 @@ pub struct Settings {
     pub hatch_spacing: f64,
     pub hatch_angle_even: f64,
     pub hatch_angle_odd: f64,
+    pub hatch_inset: f64,
+    pub hatch_power: f64,
+    // Konturen
+    pub contour_offset_1: f64,
+    pub contour2: bool,
+    pub contour_offset_2: f64,
+    pub contour_power: f64,
+    pub contour_speed: f64,
     // Abstände
     pub part_gap: f64,
     pub wall_gap: f64,
     pub floor_gap: f64,
     pub top_gap: f64,
-    // Sperrzylinder: a cylinder inside the build volume where no part may be
+    // Sensorfleck: the pyrometer's measuring spot, a cylinder where no part may be
     pub keepout_enabled: bool,
     pub keepout_x: f64,
     pub keepout_y: f64,
@@ -85,32 +100,43 @@ pub struct Settings {
     pub scan_speed_mm_s: f64,
     pub jump_speed_mm_s: f64,
     pub powder_density: f64,
+    pub part_density: f64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         let w = OrientProfile::Balanced.weights();
         Settings {
-            process_name: "0,10 mm Standard".into(),
+            process_name: "Balanced 100".into(),
+            profile_id: 190101.0,
             build_diameter: 130.0,
-            build_height: 180.0,
+            build_height: 360.0,
+            powder_diameter: 160.0,
+            scale_xy: 1.046,
+            scale_z: 1.020,
             layer_thickness: 0.1,
             material_id: 190101.0,
-            hatch_spacing: 0.128,
+            hatch_spacing: 0.130,
             hatch_angle_even: 45.0,
             hatch_angle_odd: 135.0,
+            hatch_inset: 0.25,
+            hatch_power: 100.0,
+            contour_offset_1: 0.19,
+            contour2: false,
+            contour_offset_2: 0.0,
+            contour_power: 100.0,
+            contour_speed: 3_000_000.0,
             part_gap: 3.0,
             wall_gap: 5.0,
             floor_gap: 3.0,
             top_gap: 3.0,
-            // ponytail: estimated position/size (not found in Central 2's code); check against the printer.
+            // Sensor Spot Area from Central 2 (same in all configurations).
             keepout_enabled: true,
-            // the person: "graue massive Säule am Rand" → at the wall; side and size still estimated
-            keepout_x: 130.0 / 2.0 - 10.0,
-            keepout_y: 0.0,
-            keepout_diameter: 20.0,
+            keepout_x: crate::profiles::SENSOR_X,
+            keepout_y: crate::profiles::SENSOR_Y,
+            keepout_diameter: crate::profiles::SENSOR_D,
             keepout_z_from: 0.0,
-            keepout_z_to: 180.0,
+            keepout_z_to: 360.0,
             nest_rotation: NestRotation::ZOnly,
             voxel_size: 1.0,
             nest_time_limit: 30.0,
@@ -131,7 +157,8 @@ impl Default for Settings {
             recoat_s: 10.0,
             scan_speed_mm_s: 3000.0,
             jump_speed_mm_s: 10000.0,
-            powder_density: 0.45,
+            powder_density: 0.40,
+            part_density: 0.98,
         }
     }
 }
@@ -144,10 +171,6 @@ impl Settings {
     }
     pub fn weights(&self) -> [f64; 4] {
         [self.w_height, self.w_flat, self.w_jumps, self.w_stairs]
-    }
-    /// Process presets offered in the profile dropdown.
-    pub fn process_presets() -> Vec<(&'static str, f64)> {
-        vec![("0,10 mm Standard", 0.1), ("0,12 mm Schnell", 0.12), ("0,08 mm Fein", 0.08)]
     }
 }
 
@@ -171,22 +194,32 @@ macro_rules! field {
 
 pub fn fields() -> Vec<Field> {
     vec![
-        field!("Bauraum", "Durchmesser", "mm", false, 1, 20.0, 500.0, build_diameter, "Zylindrischer Bauraum"),
-        field!("Bauraum", "Höhe", "mm", false, 1, 10.0, 500.0, build_height, ""),
+        field!("Bauraum", "Durchmesser", "mm", false, 1, 20.0, 500.0, build_diameter, "Empfohlener Bereich laut Druckprofil (Nesting bleibt darin)"),
+        field!("Bauraum", "Höhe", "mm", false, 1, 10.0, 500.0, build_height, "Empfohlene Höhe laut Druckprofil"),
+        field!("Bauraum", "Pulverfläche", "mm", true, 1, 20.0, 500.0, powder_diameter, "Harte Grenze des Baumoduls: außerhalb wird nichts gedruckt"),
+        field!("Bauraum", "Schwundausgleich X/Y", "×", true, 4, 0.9, 1.1, scale_xy, "Teile werden vor dem Slicen so vergrößert (Central: PA12 1,046)"),
+        field!("Bauraum", "Schwundausgleich Z", "×", true, 4, 0.9, 1.1, scale_z, "Central: PA12 1,020"),
         field!("Qualität", "Schichtdicke", "mm", false, 3, 0.02, 0.5, layer_thickness, ""),
         field!("Qualität", "Material-ID", "", true, 0, 0.0, 4.0e9, material_id, "190101 = PA12"),
-        field!("Schraffur", "Linienabstand", "mm", false, 3, 0.01, 2.0, hatch_spacing, "Aus der Originaldatei abgeleitet: 0,128 mm"),
+        field!("Schraffur", "Linienabstand", "mm", false, 3, 0.01, 2.0, hatch_spacing, "Central PA12 Balanced: 0,130 mm"),
+        field!("Schraffur", "Abstand zur Kontur", "mm", true, 3, 0.0, 2.0, hatch_inset, "Schraffur endet so weit innerhalb der Teilkontur (Central: 0,25 mm)"),
+        field!("Schraffur", "Leistung", "%", true, 0, 0.0, 100.0, hatch_power, ""),
+        field!("Schraffur", "Geschwindigkeit", "", true, 0, 0.0, 1.0e9, speed_normal, "Feld speed (Central PA12: 3000000)"),
         field!("Schraffur", "Winkel gerade Schichten", "°", true, 1, 0.0, 180.0, hatch_angle_even, "Schicht 0, 2, 4 … (Originaldatei: 45°)"),
         field!("Schraffur", "Winkel ungerade Schichten", "°", true, 1, 0.0, 180.0, hatch_angle_odd, "Schicht 1, 3, 5 … (Originaldatei: 135°)"),
+        field!("Konturen", "Versatz Kontur 1", "mm", true, 3, -2.0, 2.0, contour_offset_1, "Positiv = nach innen (Strahlausgleich, Central: 0,19 mm)"),
+        field!("Konturen", "Versatz Kontur 2", "mm", true, 3, -2.0, 2.0, contour_offset_2, "Nur wenn 2. Kontur aktiv"),
+        field!("Konturen", "Leistung", "%", true, 0, 0.0, 100.0, contour_power, ""),
+        field!("Konturen", "Geschwindigkeit", "", true, 0, 0.0, 1.0e9, contour_speed, "Feld speed"),
         field!("Abstände", "Teil – Teil", "mm", false, 1, 0.0, 50.0, part_gap, ""),
         field!("Abstände", "Zur Zylinderwand", "mm", false, 1, 0.0, 50.0, wall_gap, ""),
         field!("Abstände", "Zum Boden", "mm", false, 1, 0.0, 50.0, floor_gap, ""),
         field!("Abstände", "Zur Oberkante", "mm", false, 1, 0.0, 50.0, top_gap, ""),
-        field!("Sperrzylinder", "Mitte X", "mm", false, 1, -250.0, 250.0, keepout_x, "Lage im Bauraum (0/0 = Bettmitte) – bitte am Drucker prüfen"),
-        field!("Sperrzylinder", "Mitte Y", "mm", false, 1, -250.0, 250.0, keepout_y, ""),
-        field!("Sperrzylinder", "Durchmesser", "mm", false, 1, 0.0, 500.0, keepout_diameter, "geschätzt – bitte am Drucker prüfen"),
-        field!("Sperrzylinder", "Von Höhe", "mm", true, 1, 0.0, 500.0, keepout_z_from, ""),
-        field!("Sperrzylinder", "Bis Höhe", "mm", true, 1, 0.0, 500.0, keepout_z_to, ""),
+        field!("Sensorfleck", "Mitte X", "mm", false, 1, -250.0, 250.0, keepout_x, "Messfleck des Pyrometers (Central: X 62,5 mm, 0/0 = Bettmitte)"),
+        field!("Sensorfleck", "Mitte Y", "mm", false, 1, -250.0, 250.0, keepout_y, ""),
+        field!("Sensorfleck", "Durchmesser", "mm", false, 1, 0.0, 500.0, keepout_diameter, "Central: 22 mm"),
+        field!("Sensorfleck", "Von Höhe", "mm", true, 1, 0.0, 500.0, keepout_z_from, ""),
+        field!("Sensorfleck", "Bis Höhe", "mm", true, 1, 0.0, 500.0, keepout_z_to, ""),
         field!("Nesting", "Zeitlimit", "s", false, 0, 1.0, 600.0, nest_time_limit, "Verbesserung durch Zufallsstarts"),
         field!("Nesting", "Voxelgröße", "mm", true, 2, 0.25, 5.0, voxel_size, "Feiner = genauer, aber langsamer"),
         field!("Nesting", "Drehwinkel-Schritt um Z", "°", true, 0, 5.0, 180.0, nest_angle_step, ""),
@@ -200,12 +233,12 @@ pub fn fields() -> Vec<Field> {
         field!("Export", "Skalierung", "µm/Einheit", true, 4, 0.001, 1000.0, scale_um_per_unit, "Kalibrierung nach Testdruck"),
         field!("Export", "Ursprung X", "µm", true, 0, -1.0e6, 1.0e6, origin_x_um, ""),
         field!("Export", "Ursprung Y", "µm", true, 0, -1.0e6, 1.0e6, origin_y_um, ""),
-        field!("Export", "Geschwindigkeit normal", "", true, 0, 0.0, 1.0e9, speed_normal, "Feld speed, Originaldatei: 3000000"),
-        field!("Export", "Geschwindigkeit Sprung", "", true, 0, 0.0, 1.0e9, speed_jump, "Feld speed, Originaldatei: 30000000"),
+                field!("Export", "Geschwindigkeit Sprung", "", true, 0, 0.0, 1.0e9, speed_jump, "Feld speed, Originaldatei: 30000000"),
         field!("Schätzung", "Beschichten pro Schicht", "s", true, 1, 0.0, 120.0, recoat_s, "geschätzt"),
         field!("Schätzung", "Scangeschwindigkeit", "mm/s", true, 0, 1.0, 20000.0, scan_speed_mm_s, "geschätzt"),
         field!("Schätzung", "Sprunggeschwindigkeit", "mm/s", true, 0, 1.0, 50000.0, jump_speed_mm_s, "geschätzt"),
-        field!("Schätzung", "Pulver-Schüttdichte", "g/cm³", true, 2, 0.05, 2.0, powder_density, "geschätzt"),
+        field!("Schätzung", "Pulver-Schüttdichte", "g/cm³", true, 2, 0.05, 2.0, powder_density, "Central PA12: 0,40"),
+        field!("Schätzung", "Teildichte", "g/cm³", true, 3, 0.1, 3.0, part_density, "Central PA12: 0,98"),
     ]
 }
 
@@ -217,11 +250,13 @@ pub struct Prefs {
     pub accent: [u8; 3],
     pub recent: Vec<String>,
     pub advanced: bool,
+    pub auto_update: bool,
+    pub printer_ip: String,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { dark: true, accent: [0x10, 0xB9, 0x81], recent: Vec::new(), advanced: false }
+        Prefs { dark: true, accent: [0x10, 0xB9, 0x81], recent: Vec::new(), advanced: false, auto_update: true, printer_ip: String::new() }
     }
 }
 

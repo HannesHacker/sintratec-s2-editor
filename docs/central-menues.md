@@ -12,8 +12,8 @@ Central hat eine Menüleiste (`FXMLMenuBar.fxml`: Datei → Schließen, Bearbeit
 |---|---|---|
 | **Prepare** (Vorbereiten) | Druckeinstellungen wählen, Teile laden, anordnen, nesten | 🟡 |
 | **Analyse** | Dichte, Gewicht, Kosten, Probleme je Teil und Druckjob | ❌ |
-| **Print** | Druckjob erzeugen, speichern, an Drucker senden | 🟡 (nur Speichern) |
-| **Connections** / Local Systems | Drucker im Netzwerk finden, verbinden, Druckjobs hochladen, starten, überwachen | ❌ |
+| **Print** | Druckjob erzeugen, speichern, an Drucker senden | ✅ (ab 0.2.0) |
+| **Connections** / Local Systems | Drucker im Netzwerk finden, verbinden, Druckjobs hochladen, starten, überwachen | ✅ (ab 0.2.0, ungetestet) |
 | Support / License | Lizenzdatei, Support-Mail | nicht nötig |
 
 ## 2. Prepare → Settings (Druckeinstellungen, `desktop.central2.c.b.g.b`)
@@ -26,10 +26,10 @@ Jede Liste filtert die nächste. Am Ende steht genau eine *Materialkonfiguration
 
 | Auswahl | Optionen | Info, die Central anzeigt | Editor |
 |---|---|---|---|
-| **Fusion Module** (System) | Sintratec S2 (ID 11), Sintratec S3 (ID 12), Sintratec Material Developer (ID 99, nur mit Lizenz) | Laserleistung: S2 10 W, S3 30 W | 🟡 nur „Sintratec S2“ |
-| **Build Module** | MCU-160 no ramps (1), MCU-160 (3), MCU-200 (2), MCU-220 (4), Material Developer (99) | Pulverfläche 160/160/200/220 mm rund, Pulverhöhe 400 mm, Beschichter „blade“ (no ramps) bzw. „blade + ramps upgrade“ | ❌ |
-| **Material** | PA12 (Polyamide 12), PA12-GF (glass filled), TPE (Thermoplastic Elastomer), No Powder, Generic, Developer material | Beschreibungstext je Material (siehe 2.3) | 🟡 nur PA12 |
-| **Printing configuration** (Druckmodus) | Balanced, Mechanical, Soft, Ultra Fine Detail, Dry Run | Druckmodus, Schichthöhe, max. Teilgröße (Ø), max. Teilhöhe, ggf. Hinweis („preview, might have reduced dimensional accuracy“, „New“, „Coming Soon“) | 🟡 nur „0,10 mm Standard“ |
+| **Fusion Module** (System) | Sintratec S2 (ID 11), Sintratec S3 (ID 12), Sintratec Material Developer (ID 99, nur mit Lizenz) | Laserleistung: S2 10 W, S3 30 W | ✅ |
+| **Build Module** | MCU-160 no ramps (1), MCU-160 (3), MCU-200 (2), MCU-220 (4), Material Developer (99) | Pulverfläche 160/160/200/220 mm rund, Pulverhöhe 400 mm, Beschichter „blade“ (no ramps) bzw. „blade + ramps upgrade“ | ✅ (ohne MCU-200, hat kein Profil) |
+| **Material** | PA12 (Polyamide 12), PA12-GF (glass filled), TPE (Thermoplastic Elastomer), No Powder, Generic, Developer material | Beschreibungstext je Material (siehe 2.3) | ✅ |
+| **Printing configuration** (Druckmodus) | Balanced, Mechanical, Soft, Ultra Fine Detail, Dry Run | Druckmodus, Schichthöhe, max. Teilgröße (Ø), max. Teilhöhe, ggf. Hinweis („preview, might have reduced dimensional accuracy“, „New“, „Coming Soon“) | ✅ |
 
 Knopf **Use Settings** übernimmt die Auswahl (gespeichert als `value.lastMaterialConfig`).
 
@@ -82,7 +82,7 @@ Alle Konfigurationen haben denselben **Sensorfleck** (siehe 2.4). Die maximale T
 
 ### 2.4 Sensorfleck statt Sperrzylinder
 
-Was der Editor als „Sperrzylinder“ schätzt, heißt in Central **Sensor Spot Area** (Prüfschritt „Checking Sensor Spot Area“, `desktop.central2.d.d`). Werte in **jeder** Konfiguration: Zylinder **Ø 22 mm**, Mitte **X = 62,5 mm, Y = 0** (von der Bettmitte), über die **ganze Druckhöhe**. Es ist die Stelle, auf die das Pyrometer die Pulvertemperatur misst; dort darf kein Teil liegen. (Editor bisher: Ø 20 mm bei X = 55 mm, geschätzt → 🟡.) Ob +X in Central dieselbe Richtung ist wie im `.amprint`, ist nicht geprüft.
+Was der Editor als „Sperrzylinder“ schätzt, heißt in Central **Sensor Spot Area** (Prüfschritt „Checking Sensor Spot Area“, `desktop.central2.d.d`). Werte in **jeder** Konfiguration: Zylinder **Ø 22 mm**, Mitte **X = 62,5 mm, Y = 0** (von der Bettmitte), über die **ganze Druckhöhe**. Es ist die Stelle, auf die das Pyrometer die Pulvertemperatur misst; dort darf kein Teil liegen. (Editor bis 0.1.0: Ø 20 mm bei X = 55 mm, geschätzt; ab 0.2.0 ✅.) Am 11.12.2026 mit einem Central-Export geprüft: Die `.amprint`-Achsen sind die STL-Achsen, die Säule steht in Central auf +X, also liegt der Fleck auch in der Datei bei X = +62,5 mm.
 
 ### 2.5 Belichtungsprogramme (`g.a.a.a.*`)
 

@@ -5,10 +5,13 @@ use crate::amprint::{self, Job, TYPE_CONTOUR, TYPE_HATCH};
 use crate::geom::{self, v3, Mesh, M3, V3};
 use crate::nest::{self, Issue, NestPart, NestResult};
 use crate::orient::{self, Orientation};
+use crate::profiles;
 use crate::project::{self, Inst, Project};
 use crate::settings::{self, NestRotation, OrientProfile, Prefs, Settings};
 use crate::slice::{self, SliceResult};
 use crate::theme;
+use crate::update;
+use crate::lan;
 use crate::view3d::{self, Camera, TriBatch};
 use eframe::egui::{self, Align, Color32, Key, Layout, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 use std::collections::BTreeSet;
@@ -127,6 +130,9 @@ pub struct Editor {
     screenshot: Option<PathBuf>,
     shot_saved: Arc<AtomicBool>,
     frame: u64,
+    updater: update::Updater,
+    update_checked: bool,
+    lan: lan::LanWindow,
 }
 
 impl Editor {
@@ -174,6 +180,9 @@ impl Editor {
             screenshot: screenshot.clone(),
             shot_saved: Arc::new(AtomicBool::new(false)),
             frame: 0,
+            updater: update::Updater::default(),
+            update_checked: false,
+            lan: lan::LanWindow::new(String::new()),
         };
         if screenshot.is_some() {
             // The check picture shows the prepare view with sample shapes.
@@ -487,7 +496,7 @@ impl Editor {
         };
         let mut job = res.job.clone();
         job.name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(job.name);
-        let radius_units = s.build_diameter / 2.0 * 1000.0 / s.scale_um_per_unit;
+        let radius_units = s.powder_diameter.max(s.build_diameter) / 2.0 * 1000.0 / s.scale_um_per_unit;
         self.status = match amprint::validate(&job, radius_units) {
             Err(e) => format!("Export blockiert: {e}"),
             Ok(payload) => match amprint::write_file(&path, &job, &payload) {
@@ -672,6 +681,14 @@ impl Editor {
         let ctx = ui.ctx().clone();
         self.apply_theme(&ctx);
         self.poll();
+        if !self.update_checked {
+            self.update_checked = true;
+            self.lan.ip = self.prefs.printer_ip.clone();
+            update::cleanup_old();
+            if self.prefs.auto_update && self.screenshot.is_none() {
+                self.updater.check(&ctx, false);
+            }
+        }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         if !dropped.is_empty() {
             self.handle_paths(&ctx, dropped);
@@ -686,6 +703,22 @@ impl Editor {
         let side = egui::Frame::new().fill(pal.panel).stroke(Stroke::new(1.0, pal.border)).inner_margin(egui::Margin::same(8));
         let canvas = egui::Frame::new().fill(pal.bg);
         egui::Panel::top("top").frame(bar).show(ui, |ui| self.top_bar(ui, &ctx));
+        let accent = self.accent();
+        let mut install = false;
+        egui::Panel::top("update").frame(egui::Frame::new()).show(ui, |ui| {
+            install = matches!(self.updater.banner(ui, accent), update::Action::Install);
+        });
+        if self.lan.show(&ctx, self.proj.settings.material_id as u32) {
+            self.prefs.printer_ip = self.lan.ip.clone();
+            self.prefs.save();
+        }
+        if install {
+            if !self.proj.insts.is_empty() {
+                let ask = self.proj.path.is_none();
+                self.save_project(ask);
+            }
+            self.updater.install();
+        }
         if !self.status.is_empty() {
             egui::Panel::bottom("status").frame(bar).show(ui, |ui| {
                 ui.label(egui::RichText::new(self.status.clone()).color(pal.muted).size(11.0));
@@ -755,6 +788,19 @@ impl Editor {
                         ui.close();
                     }
                 }
+                ui.separator();
+                if ui.button("Nach Updates suchen").clicked() {
+                    self.updater.dismissed = false;
+                    self.updater.check(ctx, true);
+                    ui.close();
+                }
+                if ui.checkbox(&mut self.prefs.auto_update, "Beim Start nach Updates suchen").changed() {
+                    self.prefs.save();
+                }
+                if ui.button("Über").clicked() {
+                    self.status = format!("S2 Druckjob-Editor, Version {} · github.com/HannesHacker/sintratec-s2-editor", update::CURRENT);
+                    ui.close();
+                }
             });
             let can_undo = !self.undo.is_empty();
             if ui.add_enabled_ui(can_undo, |ui| theme::icon_button(ui, "⟲", false, "Rückgängig (Strg+Z)")).inner.clicked() {
@@ -784,6 +830,9 @@ impl Editor {
                             self.start_slice(ctx);
                         }
                     }
+                }
+                if theme::icon_button(ui, "🖧", self.lan.open, "Drucker im Netzwerk").clicked() {
+                    self.lan.open = !self.lan.open;
                 }
                 if theme::icon_button(ui, if self.prefs.dark { "☀" } else { "🌙" }, false, "Hell / Dunkel").clicked() {
                     self.prefs.dark = !self.prefs.dark;
@@ -840,6 +889,7 @@ impl Editor {
                     logo(ui.painter(), r, self.accent());
                     ui.label(egui::RichText::new("S2 Druckjob-Editor").font(theme::bold(22.0)));
                     ui.label(egui::RichText::new("Teile laden, ausrichten, im Bauraum nesten und als .amprint exportieren").color(p.muted));
+                    ui.label(egui::RichText::new(format!("Version {}", update::CURRENT)).color(p.muted).size(11.0));
                     ui.add_space(16.0);
                     ui.horizontal(|ui| {
                         ui.add_space(((ui.available_width() - 3.0 * 184.0 - 16.0) / 2.0).max(0.0));
@@ -905,30 +955,59 @@ impl Editor {
         theme::card(dark).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let s = &mut self.proj.settings;
+            let cur = profiles::by_id(s.profile_id as u32).copied().unwrap_or(*profiles::by_id(190101).unwrap());
+            let mut pick: Option<profiles::Profile> = None;
             egui::Grid::new("profiles").num_columns(2).spacing([8.0, 8.0]).show(ui, |ui| {
                 ui.label(egui::RichText::new("Drucker").color(p.muted));
-                egui::ComboBox::from_id_salt("printer").width(180.0).selected_text("Sintratec S2").show_ui(ui, |ui| {
-                    let _ = ui.selectable_label(true, "Sintratec S2");
-                });
-                ui.end_row();
-                ui.label(egui::RichText::new("Material").color(p.muted));
-                egui::ComboBox::from_id_salt("mat").width(180.0).selected_text(format!("PA12 ({})", s.material_id as u32)).show_ui(ui, |ui| {
-                    if ui.selectable_label(s.material_id == 190101.0, "PA12 (190101)").clicked() {
-                        s.material_id = 190101.0;
+                egui::ComboBox::from_id_salt("printer").width(200.0).selected_text(cur.system.label()).show_ui(ui, |ui| {
+                    for sys in profiles::System::ALL {
+                        if ui.selectable_label(cur.system == sys, sys.label()).clicked() && sys != cur.system {
+                            pick = profiles::all().find(|q| q.system == sys && q.module == cur.module && q.material == cur.material).or_else(|| profiles::all().find(|q| q.system == sys)).copied();
+                        }
                     }
                 });
                 ui.end_row();
-                ui.label(egui::RichText::new("Prozess").color(p.muted));
-                egui::ComboBox::from_id_salt("proc").width(180.0).selected_text(s.process_name.clone()).show_ui(ui, |ui| {
-                    for (name, h) in Settings::process_presets() {
-                        if ui.selectable_label(s.process_name == name, name).clicked() {
-                            s.process_name = name.into();
-                            s.layer_thickness = h;
+                ui.label(egui::RichText::new("Baumodul").color(p.muted));
+                egui::ComboBox::from_id_salt("module").width(200.0).selected_text(cur.module.label()).show_ui(ui, |ui| {
+                    for m in profiles::Module::ALL {
+                        let Some(first) = profiles::all().find(|q| q.system == cur.system && q.module == m) else { continue };
+                        if ui.selectable_label(cur.module == m, m.label()).clicked() && m != cur.module {
+                            pick = profiles::all().find(|q| q.system == cur.system && q.module == m && q.material == cur.material && q.mode == cur.mode).or(Some(first)).copied();
+                        }
+                    }
+                });
+                ui.end_row();
+                ui.label(egui::RichText::new("Material").color(p.muted));
+                egui::ComboBox::from_id_salt("mat").width(200.0).selected_text(cur.material.label()).show_ui(ui, |ui| {
+                    for m in profiles::Material::ALL {
+                        let Some(first) = profiles::all().find(|q| q.system == cur.system && q.module == cur.module && q.material == m) else { continue };
+                        if ui.selectable_label(cur.material == m, m.label()).clicked() && m != cur.material {
+                            pick = Some(*first);
+                        }
+                    }
+                });
+                ui.end_row();
+                ui.label(egui::RichText::new("Druckmodus").color(p.muted));
+                egui::ComboBox::from_id_salt("proc").width(200.0).selected_text(format!("{} · {} µm", cur.mode, cur.layer_um)).show_ui(ui, |ui| {
+                    for q in profiles::all().filter(|q| q.system == cur.system && q.module == cur.module && q.material == cur.material) {
+                        if ui.selectable_label(q.id == cur.id, format!("{} · {} µm ({})", q.mode, q.layer_um, q.id)).clicked() && q.id != cur.id {
+                            pick = Some(*q);
                         }
                     }
                 });
                 ui.end_row();
             });
+            let mut info = format!(
+                "Material-ID {} · Bereich Ø {} × {} mm · Pulver Ø {} mm · Schwund {} / {} · Belichtung {}",
+                cur.id, cur.area.0, cur.area.1, cur.module.powder_diameter(), cur.scale.0, cur.scale.1, cur.exposure.key
+            );
+            if !cur.note.is_empty() {
+                info.push_str(&format!(" · {}", cur.note));
+            }
+            ui.label(egui::RichText::new(info).color(p.muted).size(11.0));
+            if let Some(q) = pick {
+                q.apply(s);
+            }
             segment(ui, &mut adv, &[(false, "Einfach"), (true, "Erweitert")], 132.0);
         });
         let defaults = Settings::default();
@@ -958,8 +1037,11 @@ impl Editor {
                             }
                         });
                     }
-                    if g == "Sperrzylinder" {
-                        ui.checkbox(&mut s.keepout_enabled, "aktiv – hier dürfen keine Teile hin");
+                    if g == "Sensorfleck" {
+                        ui.checkbox(&mut s.keepout_enabled, "aktiv – hier misst das Pyrometer, keine Teile");
+                    }
+                    if g == "Konturen" {
+                        ui.checkbox(&mut s.contour2, "2. Kontur");
                     }
                     if g == "Nesting" {
                         ui.horizontal(|ui| {
@@ -1856,7 +1938,7 @@ impl Editor {
                         ui.label("Bauhöhe füllen");
                     });
                 }
-                ui.label(egui::RichText::new("Abstände, Wandabstand, Sperrzylinder und Zeitlimit kommen aus den Einstellungen.").color(p.muted).size(11.0));
+                ui.label(egui::RichText::new("Abstände, Wandabstand, Sensorfleck und Zeitlimit kommen aus den Einstellungen.").color(p.muted).size(11.0));
                 if ui.add_enabled(!busy, egui::Button::new("Berechnen").fill(theme::ACCENT)).clicked() {
                     start = true;
                 }
@@ -2279,7 +2361,8 @@ fn group_icon(g: &str) -> &'static str {
         "Qualität" => "🎯",
         "Schraffur" => "▤",
         "Abstände" => "↔",
-        "Sperrzylinder" => "⛔",
+        "Konturen" => "◯",
+        "Sensorfleck" => "⛔",
         "Nesting" => "🧩",
         "Ausrichtung" => "🧭",
         "Export" => "💾",
