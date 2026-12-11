@@ -62,13 +62,15 @@ Bei jedem Push baut GitHub Actions die Programme für Windows und macOS automati
 
 Die App sucht beim Start nach dem neuesten Release und bietet das Update an (ab Prompt 05). So entsteht ein Release:
 
-1. In `app/Cargo.toml` die Version erhöhen, z. B. `version = "0.2.0"`, und pushen.
-2. Tag mit derselben Nummer setzen: `git tag v0.2.0 && git push origin v0.2.0`.
-3. GitHub Actions baut Windows und macOS, legt das Release mit den Programmen und Prüfsummen (`SHA256SUMS-*.txt`) an. Passt der Tag nicht zur Version in `Cargo.toml`, bricht der Build ab.
+1. In `app/Cargo.toml` die Version erhöhen, z. B. `version = "0.2.0"`.
+2. In `CHANGELOG.md` oben einen Abschnitt `## v0.2.0` mit einer kurzen Beschreibung ergänzen und pushen.
+3. Release mit Tag `v0.2.0` auf `main` anlegen (GitHub → Releases → Draft a new release) oder `git tag v0.2.0 && git push origin v0.2.0`.
+4. GitHub Actions baut Windows und macOS und legt Programme, Prüfsummen (`SHA256SUMS-*.txt`) und den Text aus `CHANGELOG.md` ins Release. Passt der Tag nicht zur Version in `Cargo.toml` oder fehlt der Abschnitt im Changelog, bricht der Build ab.
 
 ## Inhalt
 
 - `app/`: Rust-Quellcode der App (Druckjob-Editor und Launcher), bauen mit `cargo build --release` in `app/`
+- `CHANGELOG.md`: Beschreibung jeder Version (wird zum Release-Text)
 - `prompts/`: die Prompts für Craft Anything, in Reihenfolge nummeriert
 - `docs/central-menues.md`: alle Menüs, Profile und Optionen der Original-Central 2
 - `docs/anleitung-macos.md`: Anleitung für den Mac

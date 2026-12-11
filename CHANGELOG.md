@@ -1,0 +1,22 @@
+# Änderungen
+
+Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
+
+## v0.2.1
+
+- **Vorschau zeigt alle Teile:** Bei großen Druckjobs hat die 3D-Vorschau Linien ausgelassen, deshalb waren nur einzelne Striche statt der ganzen Teile zu sehen. Jetzt werden alle Konturen vollständig gezeichnet.
+- **Nesting mit Schwundausgleich:** Nesting und Prüfung rechnen mit den vergrößerten Teilen (PA12 +4,6 %). Der eingestellte Abstand zwischen den Teilen bleibt dadurch auch nach dem Vergrößern erhalten.
+- **Sensorfleck:** Das Nesting hält etwas mehr Abstand zum Sensorfleck. Die Hinweise „Abstand zum Sensorfleck unter 3,0 mm“ fallen weg.
+
+## v0.2.0
+
+- **Druckprofile wie in der Central:** Alle 26 Profile, ausgewählt über Drucker (S2/S3), Baumodul (MCU-160 mit/ohne Rampen, MCU-220), Material (PA12, PA12-GF, TPE, ohne Pulver) und Druckmodus (Balanced, Mechanical, Soft, Ultra Fine Detail, Dry Run).
+- **Slicer rechnet wie die Central** (an einem Central-Export geprüft): Schwundausgleich (PA12 ×1,046 / ×1,020), Kontur 0,19 mm nach innen versetzt, Schraffur 0,25 mm innerhalb der Teilkante, Linienabstand 0,130 mm, Leistung und Geschwindigkeit aus dem Profil.
+- **Sensorfleck statt Sperrzylinder:** Ø 22 mm bei X = +62,5 mm über die ganze Höhe, wie in der Central (vorher geschätzt).
+- **Bauraum** aus dem Profil, z. B. Ø 130 × 360 mm. Der Export prüft gegen die Pulverfläche (Ø 160 bzw. 220 mm).
+- **Update-Funktion:** Der Editor meldet beim Start neue Versionen und aktualisiert sich nach einem Klick selbst (Datei → Nach Updates suchen).
+- **Drucker im Netzwerk** (🖧): Drucker suchen oder IP eingeben, Status, Druckjobs hochladen, starten und abbrechen, Kamerabild. Noch nicht mit einem echten Drucker getestet.
+
+## v0.1.0
+
+- Erste Version: Teile laden (STL/3MF), ausrichten, im Bauraum nesten, slicen und als .amprint exportieren.
