@@ -133,6 +133,7 @@ pub struct Editor {
     updater: update::Updater,
     update_checked: bool,
     lan: lan::LanWindow,
+    upload_watch: bool,
 }
 
 impl Editor {
@@ -183,6 +184,7 @@ impl Editor {
             updater: update::Updater::default(),
             update_checked: false,
             lan: lan::LanWindow::new(String::new()),
+            upload_watch: false,
         };
         if screenshot.is_some() {
             // The check picture shows the prepare view with sample shapes.
@@ -513,8 +515,13 @@ impl Editor {
         match amprint::validate(&job, radius_units).and_then(|payload| amprint::to_bytes(&job, &payload)) {
             Err(e) => self.status = format!("Hochladen blockiert: {e}"),
             Ok((bytes, _)) => {
-                self.status = format!("Lade „{}.amprint“ auf den Drucker hoch …", job.name);
-                self.lan.upload_bytes(ctx, format!("{}.amprint", job.name), bytes);
+                let ip = self.lan.ip.trim().to_string();
+                if self.lan.upload_bytes(ctx, format!("{}.amprint", job.name), bytes) {
+                    self.status = format!("Lade „{}.amprint“ auf den Drucker {ip} hoch …", job.name);
+                    self.upload_watch = true;
+                } else {
+                    self.status = "Kein Drucker gespeichert: bitte im Druckerfenster suchen oder IP eingeben.".into();
+                }
             }
         }
     }
@@ -714,6 +721,7 @@ impl Editor {
         if !self.update_checked {
             self.update_checked = true;
             self.lan.ip = self.prefs.printer_ip.clone();
+            self.lan.mhs_ip = self.prefs.mhs_ip.clone();
             update::cleanup_old();
             if self.prefs.auto_update && self.screenshot.is_none() {
                 self.updater.check(&ctx, false);
@@ -739,8 +747,16 @@ impl Editor {
             install = matches!(self.updater.banner(ui, accent), update::Action::Install);
         });
         if self.lan.show(&ctx, self.proj.settings.material_id as u32) {
-            self.prefs.printer_ip = self.lan.ip.clone();
+            self.prefs.printer_ip = self.lan.ip.trim().to_string();
+            self.prefs.mhs_ip = self.lan.mhs_ip.trim().to_string();
             self.prefs.save();
+        }
+        if self.upload_watch {
+            let m = self.lan.message();
+            if !m.ends_with('…') {
+                self.status = m;
+                self.upload_watch = false;
+            }
         }
         if install {
             if !self.proj.insts.is_empty() {

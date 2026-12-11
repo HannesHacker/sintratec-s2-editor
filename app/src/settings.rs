@@ -256,11 +256,12 @@ pub struct Prefs {
     pub advanced: bool,
     pub auto_update: bool,
     pub printer_ip: String,
+    pub mhs_ip: String,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { dark: true, accent: [0x10, 0xB9, 0x81], recent: Vec::new(), advanced: false, auto_update: true, printer_ip: String::new() }
+        Prefs { dark: true, accent: [0x10, 0xB9, 0x81], recent: Vec::new(), advanced: false, auto_update: true, printer_ip: String::new(), mhs_ip: String::new() }
     }
 }
 
