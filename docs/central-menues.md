@@ -46,7 +46,7 @@ Material-ID = Wert für `materialID` im `.amprint` (smdpIndex und Payload). Druc
 | 210312 | S2 | MCU-160 | PA12 | Balanced | 100 µm | 130 × 360 mm | 1,046 / 1,020 | P-STD | |
 | 210607 | S2 | MCU-160 no ramps | PA12-GF | Balanced | 100 µm | 130 × 360 mm | 1,036 / 1,017 | GF-160 | |
 | 210722 | S2 | MCU-220 | PA12 | Balanced | 100 µm | 180 × 340 mm | 1,046 / 1,020 | P-220 | |
-| 211215 | S2 | MCU-160 no ramps | No Powder | Dry Run | – | 190 × 340 mm | 1,0421 / 1,019 | P-STD | nur Entwickler, Laser abstecken |
+| 211215 | S2 | MCU-160 no ramps | No Powder | Dry Run | 100 µm | 190 × 340 mm | 1,0421 / 1,019 | P-STD | nur Entwickler, Laser abstecken |
 | 211223 | S2 | MCU-160 no ramps | PA12 | Mechanical | 100 µm | 130 × 360 mm | 1,046 / 1,020 | P-MECH | „preview, might have reduced dimensional accuracy“ |
 | 220309 | S2 | MCU-160 | PA12 | Mechanical | 100 µm | 130 × 360 mm | 1,046 / 1,020 | P-MECH | wie oben |
 | 220323 | S2 | MCU-160 no ramps | TPE | Balanced | 100 µm | 140 × 120 mm | 1,021 / 1,0037 | T-BAL | |
