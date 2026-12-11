@@ -5,6 +5,7 @@ Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automa
 ## v0.2.2
 
 - **Auf Drucker hochladen:** Neuer Knopf neben „Exportieren .amprint“. Er schickt den gesliceten Druckjob direkt an den Drucker, der unter 🖧 gewählt ist, ohne ihn vorher als Datei zu speichern. Das Ergebnis erscheint im Druckerfenster, dort kann der Druck dann gestartet werden.
+- **Kein Konsolenfenster mehr:** Unter Windows öffnet sich beim Start kein schwarzes Eingabeaufforderungs-Fenster mehr neben dem Editor.
 - **Release-Beschreibungen:** Jede Version bringt eine kurze Beschreibung mit. Sie steht im GitHub-Release und im Editor unter „Was ist neu?“.
 
 ## v0.2.1

@@ -1,6 +1,9 @@
 //! Cross-platform rebuild of the Central 2 launcher: a small splash window that installs,
 //! updates and starts Central 2 (see MECHANICS.md).
 
+// Release builds on Windows are GUI programs: no console window opens next to them.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod amprint;
 mod editor;
 mod geom;
