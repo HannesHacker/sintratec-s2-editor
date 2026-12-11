@@ -113,23 +113,29 @@ pub struct Snapshot {
     pub jobs: Vec<JobMeta>,
     pub free_bytes: Option<f64>,
     pub camera: Option<egui::ColorImage>,
+    pub active: Option<bool>,
     pub error: Option<String>,
 }
 
-/// Everything about one printer, refreshed in the background.
-pub fn snapshot(ip: &str) -> Snapshot {
+/// Everything about one machine, refreshed in the background. `printer` = false for the
+/// cleaning station (no print agent, no job storage).
+pub fn snapshot(ip: &str, printer: bool) -> Snapshot {
     let mut s = Snapshot::default();
+    let what = if printer { "Drucker" } else { "Reinigungsstation" };
     match get_json(ip, "common/machinemeta") {
         Ok(v) => s.meta = Some(v),
         Err(e) => {
-            s.error = Some(format!("Drucker {ip} nicht erreichbar: {e}"));
+            s.error = Some(format!("{what} {ip} nicht erreichbar: {e}"));
             return s;
         }
     }
     s.mcu = get_json(ip, "common/mcu/status").ok();
-    s.status = get_json(ip, "lss/printagent/status").ok();
-    s.jobs = get_json(ip, "common/printjobstorage/listmetas").map(|v| parse_jobs(&v)).unwrap_or_default();
-    s.free_bytes = get_json(ip, "common/printjobstorage/freespace").ok().and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())));
+    s.active = get_json(ip, "common/active").ok().and_then(|v| v.as_bool().or_else(|| v.as_str().map(|t| t.trim() == "true")));
+    if printer {
+        s.status = get_json(ip, "lss/printagent/status").ok();
+        s.jobs = get_json(ip, "common/printjobstorage/listmetas").map(|v| parse_jobs(&v)).unwrap_or_default();
+        s.free_bytes = get_json(ip, "common/printjobstorage/freespace").ok().and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())));
+    }
     let cam = format!("http://{}:{CAMERA_PORT}/image_sinks/sinks/images/get_image", ip.trim());
     if let Ok(mut r) = agent(3).get(&cam).call() {
         if let Ok(bytes) = r.body_mut().with_config().limit(20 * 1024 * 1024).read_to_vec() {
@@ -169,12 +175,89 @@ pub fn is_mhs(module_name: &str) -> bool {
     m.contains("mhs") || m.contains("material")
 }
 
+fn mcu_state(mcu: &Value) -> String {
+    mcu["mcuState"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| mcu.to_string())
+}
+
+fn text(v: &Value) -> String {
+    match v {
+        Value::String(t) => t.clone(),
+        Value::Null => "–".into(),
+        other => other.to_string(),
+    }
+}
+
+/// One line for the header: online/offline and the machine state.
+pub fn mhs_headline(s: &Snapshot) -> String {
+    match (&s.meta, &s.error) {
+        (Some(_), _) => {
+            let state = s
+                .mcu
+                .as_ref()
+                .map(mcu_state)
+                .unwrap_or_else(|| "online".into());
+            match s.active {
+                Some(true) => format!("{state} · aktiv"),
+                _ => state,
+            }
+        }
+        (None, Some(_)) => "offline".into(),
+        _ => "…".into(),
+    }
+}
+
+/// All fields the machine reports (machine meta + controller status) as label/value rows.
+pub fn machine_rows(s: &Snapshot) -> Vec<(String, String)> {
+    let names = [
+        ("uniqueName", "Name"),
+        ("familyName", "Familie"),
+        ("moduleName", "Modul"),
+        ("moduleSubtype", "Variante"),
+        ("serialNumber", "Seriennummer"),
+        ("firmwareVersion", "Firmware"),
+        ("softwareVersion", "Software"),
+        ("mcuState", "Steuerung"),
+    ];
+    let label = |k: &str| {
+        names
+            .iter()
+            .find(|(n, _)| *n == k)
+            .map(|(_, l)| l.to_string())
+            .unwrap_or_else(|| k.to_string())
+    };
+    let mut rows = Vec::new();
+    for v in [&s.meta, &s.mcu].into_iter().flatten() {
+        match v {
+            Value::Object(map) => {
+                for (k, val) in map {
+                    if let Value::Object(inner) = val {
+                        for (k2, v2) in inner {
+                            rows.push((format!("{} › {}", label(k), label(k2)), text(v2)));
+                        }
+                    } else {
+                        rows.push((label(k), text(val)));
+                    }
+                }
+            }
+            other => rows.push(("Status".into(), text(other))),
+        }
+    }
+    if let Some(a) = s.active {
+        rows.push(("Aktiv".into(), if a { "ja" } else { "nein" }.into()));
+    }
+    rows
+}
+
 pub struct LanWindow {
     pub open: bool,
     pub ip: String,
     /// Material handling / cleaning station.
     pub mhs_ip: String,
-    mhs_info: Arc<Mutex<String>>,
+    mhs_snap: Arc<Mutex<Snapshot>>,
+    mhs_tex: Option<egui::TextureHandle>,
     found: Arc<Mutex<Option<Result<Vec<Found>, String>>>>,
     searching: bool,
     snap: Arc<Mutex<Snapshot>>,
@@ -191,7 +274,8 @@ impl LanWindow {
             open: false,
             ip,
             mhs_ip: String::new(),
-            mhs_info: Default::default(),
+            mhs_snap: Default::default(),
+            mhs_tex: None,
             found: Default::default(),
             searching: false,
             snap: Default::default(),
@@ -204,26 +288,16 @@ impl LanWindow {
     }
 
     fn refresh(&mut self, ctx: &egui::Context) {
-        if *self.busy.lock().unwrap() || self.ip.trim().is_empty() {
+        let (ip, mhs_ip) = (self.ip.trim().to_string(), self.mhs_ip.trim().to_string());
+        if *self.busy.lock().unwrap() || (ip.is_empty() && mhs_ip.is_empty()) {
             return;
         }
         *self.busy.lock().unwrap() = true;
         self.last_poll = Some(Instant::now());
-        let (ip, snap, busy, ctx) = (self.ip.clone(), self.snap.clone(), self.busy.clone(), ctx.clone());
-        let (mhs_ip, mhs_info) = (self.mhs_ip.trim().to_string(), self.mhs_info.clone());
+        let (snap, mhs_snap, busy, ctx) = (self.snap.clone(), self.mhs_snap.clone(), self.busy.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let s = snapshot(&ip);
-            *snap.lock().unwrap() = s;
-            if !mhs_ip.is_empty() {
-                let info = match get_json(&mhs_ip, "common/machinemeta") {
-                    Ok(m) => {
-                        let mcu = get_json(&mhs_ip, "common/mcu/status").ok().map(|v| v["mcuState"].as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_else(|| "–".into());
-                        format!("{} · {} · Steuerung: {mcu}", m["uniqueName"].as_str().unwrap_or("–"), m["moduleName"].as_str().unwrap_or("–"))
-                    }
-                    Err(e) => format!("nicht erreichbar: {e}"),
-                };
-                *mhs_info.lock().unwrap() = info;
-            }
+            *snap.lock().unwrap() = if ip.is_empty() { Snapshot::default() } else { snapshot(&ip, true) };
+            *mhs_snap.lock().unwrap() = if mhs_ip.is_empty() { Snapshot::default() } else { snapshot(&mhs_ip, false) };
             *busy.lock().unwrap() = false;
             ctx.request_repaint();
         });
@@ -267,7 +341,7 @@ impl LanWindow {
             return false;
         }
         let ip_before = (self.ip.clone(), self.mhs_ip.clone());
-        if self.last_poll.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) && !self.ip.trim().is_empty() {
+        if self.last_poll.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
             self.refresh(ctx);
         }
         ctx.request_repaint_after(Duration::from_secs(1));
@@ -350,7 +424,7 @@ impl LanWindow {
                 let f = |k: &str| m[k].as_str().unwrap_or("–").to_string();
                 ui.label(egui::RichText::new(format!("{}  ·  {} {}", f("uniqueName"), f("familyName"), f("moduleName"))).strong());
                 if let Some(mcu) = &snap.mcu {
-                    ui.label(format!("Steuerung: {}", mcu["mcuState"].as_str().map(str::to_string).unwrap_or_else(|| mcu.to_string())));
+                    ui.label(format!("Steuerung: {}", mcu_state(mcu)));
                 }
             }
             if let Some(st) = &snap.status {
@@ -430,8 +504,36 @@ impl LanWindow {
             drop(snap);
             if !self.mhs_ip.trim().is_empty() {
                 ui.separator();
-                ui.label(egui::RichText::new("Reinigungsstation").strong());
-                ui.label(self.mhs_info.lock().unwrap().clone());
+                let ms_arc = self.mhs_snap.clone();
+                let ms = ms_arc.lock().unwrap();
+                egui::CollapsingHeader::new(egui::RichText::new(format!("Reinigungsstation  ·  {}", mhs_headline(&ms))).strong())
+                    .id_salt("lan_mhs")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        if let Some(e) = &ms.error {
+                            ui.colored_label(egui::Color32::from_rgb(235, 90, 90), e);
+                        }
+                        if ms.meta.is_none() && ms.error.is_none() {
+                            ui.label("Wird abgefragt …");
+                        }
+                        egui::Grid::new("lan_mhs_grid").striped(true).num_columns(2).show(ui, |ui| {
+                            for (k, v) in machine_rows(&ms) {
+                                ui.label(k);
+                                ui.label(v);
+                                ui.end_row();
+                            }
+                        });
+                        if let Some(img) = &ms.camera {
+                            let tex = self.mhs_tex.get_or_insert_with(|| ctx.load_texture("lan_mhs_cam", img.clone(), Default::default()));
+                            tex.set(img.clone(), Default::default());
+                            let w = ui.available_width().min(520.0);
+                            let h = w * img.size[1] as f32 / img.size[0].max(1) as f32;
+                            ui.image((tex.id(), egui::vec2(w, h)));
+                        }
+                    });
+            } else {
+                ui.separator();
+                ui.label(egui::RichText::new("Reinigungsstation: oben IP-Adresse eintragen oder „Suchen“ drücken.").weak());
             }
             let m = self.msg.lock().unwrap().clone();
             if !m.is_empty() {
@@ -483,6 +585,24 @@ mod tests {
         assert_eq!(enc("Teil 1.amprint"), "Teil%201.amprint");
         assert!(is_mhs("MHS") && is_mhs("Material Handling Module"));
         assert!(!is_mhs("LSS") && !is_mhs("Fusion Module"));
+        let s = Snapshot {
+            meta: Some(
+                serde_json::json!({"uniqueName": "MHS-01", "moduleName": "MHS", "extra": {"a": 1}}),
+            ),
+            mcu: Some(serde_json::json!({"mcuState": "IDLE"})),
+            active: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(mhs_headline(&s), "IDLE · aktiv");
+        let rows = machine_rows(&s);
+        assert!(rows.contains(&("Name".into(), "MHS-01".into())));
+        assert!(rows.contains(&("extra › a".into(), "1".into())));
+        assert!(rows.contains(&("Steuerung".into(), "IDLE".into())));
+        let off = Snapshot {
+            error: Some("x".into()),
+            ..Default::default()
+        };
+        assert_eq!(mhs_headline(&off), "offline");
     }
 
     /// Tiny HTTP mock: answers one request with `body` and returns what it received.
