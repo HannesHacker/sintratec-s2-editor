@@ -2,6 +2,10 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
+## v0.2.6
+
+- **Version wählen:** Unter Datei → „Version wählen…“ stehen alle veröffentlichten Versionen mit Datum und Beschreibung. Jede davon lässt sich mit einem Klick installieren, auch eine ältere, falls eine neue Version Probleme macht. Die Datei wird wie beim Update geprüft (Prüfsumme). Versionen vor 0.2.0 haben keine Prüfsumme und sind deshalb nicht auswählbar.
+
 ## v0.2.5
 
 - **Mac: richtige App statt Terminal:** Die Mac-Version kommt als „S2 Druckjob-Editor.app“. Sie startet per Doppelklick ohne Terminal-Fenster, und das Schließen eines Terminals beendet den Editor nicht mehr. Wer 0.2.0 bis 0.2.4 auf dem Mac hat, lädt die App einmal neu herunter (siehe Mac-Anleitung).

@@ -751,6 +751,7 @@ impl Editor {
             self.prefs.mhs_ip = self.lan.mhs_ip.trim().to_string();
             self.prefs.save();
         }
+        self.updater.versions_window(&ctx);
         if self.upload_watch {
             let m = self.lan.message();
             if !m.ends_with('…') {
@@ -838,6 +839,10 @@ impl Editor {
                 if ui.button("Nach Updates suchen").clicked() {
                     self.updater.dismissed = false;
                     self.updater.check(ctx, true);
+                    ui.close();
+                }
+                if ui.button("Version wählen…").clicked() {
+                    self.updater.open_versions(ctx);
                     ui.close();
                 }
                 if ui.checkbox(&mut self.prefs.auto_update, "Beim Start nach Updates suchen").changed() {
