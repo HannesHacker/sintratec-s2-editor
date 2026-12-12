@@ -248,35 +248,28 @@ pub fn keepout_tris(s: &crate::settings::Settings) -> Vec<[V3; 3]> {
     out
 }
 
-/// Silhouette outline of a placed part (edges between a front- and a back-facing triangle).
-pub fn outline(painter: &eframe::egui::Painter, v: &View, mesh: &crate::geom::Mesh, m: &crate::geom::M3, pos: V3, color: Color32) {
-    use std::collections::HashMap;
-    if mesh.tris.len() > 60_000 {
-        return;
-    }
-    let key = |p: V3| ((p.x * 1e4).round() as i64, (p.y * 1e4).round() as i64, (p.z * 1e4).round() as i64);
-    type Key = (i64, i64, i64);
-    let mut edges: HashMap<(Key, Key), (u8, u8, V3, V3)> = HashMap::new();
-    for t in &mesh.tris {
-        let w = t.map(|q| m.apply(q) + pos);
-        let nrm = (w[1] - w[0]).cross(w[2] - w[0]);
-        let centre = (w[0] + w[1] + w[2]) * (1.0 / 3.0);
-        let front = nrm.dot(v.eye - centre) > 0.0;
-        for k in 0..3 {
-            let (a, b) = (w[k], w[(k + 1) % 3]);
-            let (ka, kb) = (key(a), key(b));
-            let e = if ka < kb { (ka, kb) } else { (kb, ka) };
-            let entry = edges.entry(e).or_insert((0, 0, a, b));
-            if front {
-                entry.0 += 1
-            } else {
-                entry.1 += 1
+/// Silhouette outline of a placed part (edges between a front- and a back-facing triangle, and
+/// open edges), from the edge list built once at load.
+pub fn outline(painter: &eframe::egui::Painter, v: &View, mesh: &crate::geom::Mesh, topo: &crate::geom::Topo, m: &crate::geom::M3, pos: V3, color: Color32) {
+    let front: Vec<bool> = mesh
+        .tris
+        .iter()
+        .map(|t| {
+            let w = t.map(|q| m.apply(q) + pos);
+            let nrm = (w[1] - w[0]).cross(w[2] - w[0]);
+            let centre = (w[0] + w[1] + w[2]) * (1.0 / 3.0);
+            nrm.dot(v.eye - centre) > 0.0
+        })
+        .collect();
+    let mut segs = Vec::new();
+    for &(a, b, p, q) in &topo.edges {
+        let fa = front.get(a as usize).copied().unwrap_or(false);
+        let draw = if b == u32::MAX { true } else { fa != front.get(b as usize).copied().unwrap_or(false) };
+        if draw {
+            if let (Some(pa), Some(pb)) = (v.project(m.apply(p) + pos), v.project(m.apply(q) + pos)) {
+                segs.push((pa.0, pb.0, color));
             }
         }
     }
-    for (_, (f, b, a, c)) in edges {
-        if (f > 0 && b > 0) || f + b == 1 {
-            line3(painter, v, a, c, Stroke::new(2.0, color));
-        }
-    }
+    painter.add(segments_mesh(&segs, 2.0));
 }

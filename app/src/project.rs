@@ -1,7 +1,9 @@
 //! The editor's project: part shapes, their placed copies, settings; saved as a .s2job file
 //! (a ZIP with project.json and one binary STL per shape).
 
-use crate::geom::{Mesh, M3, V3};
+use crate::geom::{Mesh, Topo, M3, V3};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use crate::orient::Orientation;
 use crate::settings::Settings;
 use serde::{Deserialize, Serialize};
@@ -13,6 +15,8 @@ use std::sync::Arc;
 pub struct PartDef {
     pub name: String,
     pub mesh: Arc<Mesh>,
+    /// Corner points, edges and open-edge count, built once when the part is loaded.
+    pub topo: Arc<Topo>,
     pub volume: f64,
     pub orients: Vec<Orientation>,
     pub orient_idx: usize,
@@ -48,6 +52,9 @@ pub struct Project {
     pub insts: Vec<Inst>,
     pub settings: Settings,
     pub path: Option<String>,
+    /// World bounds per copy without its position, reused while shape and rotation stay the same
+    /// (the info box and dragging ask for them every frame).
+    pub bounds_cache: RefCell<HashMap<usize, (usize, M3, V3, V3)>>,
 }
 
 impl Project {
@@ -58,23 +65,25 @@ impl Project {
     pub fn world_bounds(&self, i: usize) -> (V3, V3) {
         let inst = &self.insts[i];
         let m = inst.matrix();
-        let mut lo = V3 { x: f64::MAX, y: f64::MAX, z: f64::MAX };
-        let mut hi = V3 { x: f64::MIN, y: f64::MIN, z: f64::MIN };
-        for t in &self.defs[inst.def].mesh.tris {
-            for p in t {
-                let w = m.apply(*p) + inst.pos;
-                lo = lo.min(w);
-                hi = hi.max(w);
+        let mut cache = self.bounds_cache.borrow_mut();
+        if let Some(&(def, cm, lo, hi)) = cache.get(&i) {
+            if def == inst.def && cm == m {
+                return (lo + inst.pos, hi + inst.pos);
             }
         }
-        (lo, hi)
+        let (lo, hi) = self.defs[inst.def].topo.bounds(&m);
+        if cache.len() > 4096 {
+            cache.clear();
+        }
+        cache.insert(i, (inst.def, m, lo, hi));
+        (lo + inst.pos, hi + inst.pos)
     }
-    /// Adds a shape (centred) and `count` copies standing on the floor margin.
     pub fn add_part(&mut self, name: String, mesh: Mesh, count: usize) {
         let mesh = mesh.centered();
         let volume = mesh.volume();
         let (lo, _) = mesh.bounds();
-        self.defs.push(PartDef { name, mesh: Arc::new(mesh), volume, orients: vec![], orient_idx: 0 });
+        let topo = Arc::new(Topo::new(&mesh));
+        self.defs.push(PartDef { name, mesh: Arc::new(mesh), topo, volume, orients: vec![], orient_idx: 0 });
         let def = self.defs.len() - 1;
         for k in 0..count.max(1) {
             let off = k as f64 * 5.0;
@@ -149,8 +158,9 @@ pub fn load(path: &Path) -> Result<Project, String> {
         z.by_name(&d.mesh).map_err(|e| e.to_string())?.read_to_end(&mut b).map_err(|e| e.to_string())?;
         let mesh = crate::geom::load_stl(&b)?;
         let volume = mesh.volume();
-        defs.push(PartDef { name: d.name, mesh: Arc::new(mesh), volume, orients: d.orients, orient_idx: d.orient_idx });
+        let topo = Arc::new(Topo::new(&mesh));
+        defs.push(PartDef { name: d.name, mesh: Arc::new(mesh), topo, volume, orients: d.orients, orient_idx: d.orient_idx });
     }
     let insts = pf.insts.into_iter().filter(|i| i.def < defs.len()).collect();
-    Ok(Project { defs, insts, settings: pf.settings, path: Some(path.to_string_lossy().into_owned()) })
+    Ok(Project { defs, insts, settings: pf.settings, path: Some(path.to_string_lossy().into_owned()), ..Default::default() })
 }

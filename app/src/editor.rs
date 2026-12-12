@@ -134,6 +134,8 @@ pub struct Editor {
     update_checked: bool,
     lan: lan::LanWindow,
     upload_watch: bool,
+    /// Export (false) or upload (true) waiting for "send anyway" because of red problems.
+    confirm_send: Option<bool>,
 }
 
 impl Editor {
@@ -185,6 +187,7 @@ impl Editor {
             update_checked: false,
             lan: lan::LanWindow::new(String::new()),
             upload_watch: false,
+            confirm_send: None,
         };
         if screenshot.is_some() {
             // The check picture shows the prepare view with sample shapes.
@@ -489,11 +492,12 @@ impl Editor {
             self.status = "Keine Teile im aktuellen Druckjob".into();
             return;
         }
-        let meshes: Vec<Mesh> = ids.iter().map(|&i| self.proj.world_mesh(i)).collect();
+        let placed = self.placed(&ids);
         let s = self.proj.settings.clone();
         let name = self.job_name();
         let rev = self.rev;
         self.task = Some(spawn("Slicen", ctx, move |cancel, prog| {
+            let meshes: Vec<Mesh> = placed.iter().map(|(_, m, r, p)| m.transformed(r, *p)).collect();
             let mut p = |f: f32| prog(f, format!("{:.0} %", f * 100.0));
             match slice::slice(&meshes, &s, &name, cancel, &mut p) {
                 Some(r) => Outcome::Sliced(Box::new(r), rev),
@@ -502,14 +506,70 @@ impl Editor {
         }));
     }
 
+    /// Shape, matrix and position of copies, cheap to hand to a worker thread.
+    fn placed(&self, ids: &[usize]) -> Vec<(usize, Arc<Mesh>, M3, V3)> {
+        ids.iter().map(|&i| (i, self.proj.defs[self.proj.insts[i].def].mesh.clone(), self.proj.insts[i].matrix(), self.proj.insts[i].pos)).collect()
+    }
+
+    /// Red problems (outside the build volume, collisions) found for the current layout.
+    fn severe_count(&self) -> usize {
+        if self.issues_rev != self.rev {
+            return 0;
+        }
+        self.issues.iter().filter(|i| i.severe).count()
+    }
+
+    /// Asks before a job with red problems leaves the editor.
+    fn confirm_window(&mut self, ctx: &egui::Context) {
+        let Some(upload) = self.confirm_send else { return };
+        let n = self.severe_count();
+        if n == 0 || !self.sliced_current() {
+            self.confirm_send = None;
+            return;
+        }
+        let what = if upload { "hochladen" } else { "exportieren" };
+        let mut answer = None;
+        egui::Window::new("Druckjob hat Probleme").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            ui.label(format!("{n} rot markierte(s) Problem(e): Teile außerhalb des Bauraums oder Kollisionen."));
+            for is in self.issues.iter().filter(|i| i.severe).take(5) {
+                ui.label(egui::RichText::new(format!("⚠ {}", is.message)).color(theme::DANGER).size(12.0));
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Abbrechen").clicked() {
+                    answer = Some(false);
+                }
+                if ui.button(egui::RichText::new(format!("Trotzdem {what}")).color(theme::DANGER)).clicked() {
+                    answer = Some(true);
+                }
+            });
+        });
+        match answer {
+            Some(true) => {
+                self.confirm_send = None;
+                if upload {
+                    self.upload_to_printer(ctx);
+                } else {
+                    self.export();
+                }
+            }
+            Some(false) => self.confirm_send = None,
+            None => {}
+        }
+    }
+
     fn start_check(&mut self, ctx: &egui::Context) {
-        let parts: Vec<(usize, Mesh)> = self.job_insts().into_iter().map(|i| (i, slice::scale_part(&self.proj.world_mesh(i), &self.proj.settings))).collect();
+        let placed = self.placed(&self.job_insts());
         let s = self.proj.settings.clone();
         let rev = self.rev;
         self.check_rev = rev;
-        self.check = Some(spawn("Prüfen", ctx, move |cancel, _| match nest::check(&parts, &s, cancel) {
-            Some(i) => Outcome::Checked(i, rev),
-            None => Outcome::Cancelled,
+        // Mesh copies are made on the worker, so editing large parts does not stall the window.
+        self.check = Some(spawn("Prüfen", ctx, move |cancel, _| {
+            let parts: Vec<(usize, Mesh)> = placed.iter().map(|(i, m, r, p)| (*i, slice::scale_part(&m.transformed(r, *p), &s))).collect();
+            match nest::check(&parts, &s, cancel) {
+                Some(i) => Outcome::Checked(i, rev),
+                None => Outcome::Cancelled,
+            }
         }));
     }
 
@@ -593,14 +653,21 @@ impl Editor {
                 self.snapshot();
                 let n = ms.len();
                 let before = self.proj.insts.len();
+                let mut open = Vec::new();
                 for (name, m) in ms {
-                    self.proj.add_part(name, m, count);
+                    self.proj.add_part(name.clone(), m, count);
+                    let e = self.proj.defs.last().map(|d| d.topo.open_edges).unwrap_or(0);
+                    if e > 0 {
+                        open.push(format!("„{name}“ hat {e} offene Kanten (nicht wasserdicht)"));
+                    }
                 }
                 let job = self.job;
                 for inst in &mut self.proj.insts[before..] {
                     inst.job = job;
                 }
-                self.status = if errs.is_empty() { format!("{n} Datei(en) geladen") } else { errs.join(" · ") };
+                let mut msg: Vec<String> = errs;
+                msg.extend(open);
+                self.status = if msg.is_empty() { format!("{n} Datei(en) geladen") } else { format!("{n} Datei(en) geladen · {}", msg.join(" · ")) };
             }
             Outcome::Oriented(res) => {
                 self.snapshot();
@@ -648,7 +715,19 @@ impl Editor {
                 self.play = usize::MAX;
                 self.tab = Tab::Preview;
             }
-            Outcome::Checked(i, rev) => {
+            Outcome::Checked(mut i, rev) => {
+                for k in self.job_insts() {
+                    let def = &self.proj.defs[self.proj.insts[k].def];
+                    if def.topo.open_edges > 0 {
+                        let (lo, hi) = self.proj.world_bounds(k);
+                        i.push(Issue {
+                            parts: vec![k],
+                            at: (lo + hi) * 0.5,
+                            message: format!("„{}“ ist nicht geschlossen ({} offene Kanten): Schraffur kann fehlen oder überstehen, Netz reparieren", def.name, def.topo.open_edges),
+                            severe: false,
+                        });
+                    }
+                }
                 self.issues = i;
                 self.issues_rev = rev;
             }
@@ -797,6 +876,7 @@ impl Editor {
             }
         }
         self.qty_window(&ctx);
+        self.confirm_window(&ctx);
         if self.playing || self.task.is_some() {
             ctx.request_repaint();
         }
@@ -905,7 +985,9 @@ impl Editor {
                         .corner_radius(8)
                         .min_size(Vec2::new(170.0, 34.0));
                     if ui.add_enabled(!self.busy(), b).clicked() {
-                        if export {
+                        if export && self.severe_count() > 0 {
+                            self.confirm_send = Some(false);
+                        } else if export {
                             self.export();
                         } else {
                             self.start_slice(ctx);
@@ -917,7 +999,11 @@ impl Editor {
                             .min_size(Vec2::new(120.0, 34.0));
                         let tip = if self.prefs.printer_ip.is_empty() { "Erst Drucker im Netzwerk wählen (🖧)" } else { "Ohne Speichern direkt an den Drucker senden" };
                         if ui.add_enabled(!self.busy(), up).on_hover_text(tip).clicked() {
-                            self.upload_to_printer(ctx);
+                            if self.severe_count() > 0 {
+                                self.confirm_send = Some(true);
+                            } else {
+                                self.upload_to_printer(ctx);
+                            }
                         }
                     }
                 }
@@ -1488,7 +1574,8 @@ impl Editor {
         for &i in &self.sel {
             if i < self.proj.insts.len() && self.proj.insts[i].visible && self.proj.insts[i].job == self.job {
                 let inst = &self.proj.insts[i];
-                view3d::outline(&painter, &view, &self.proj.defs[inst.def].mesh, &inst.matrix(), inst.pos, accent);
+                let def = &self.proj.defs[inst.def];
+                view3d::outline(&painter, &view, &def.mesh, &def.topo, &inst.matrix(), inst.pos, accent);
             }
         }
         self.draw_gizmo(&painter, &view);
@@ -1559,6 +1646,12 @@ impl Editor {
             let inst = &self.proj.insts[i];
             if !inst.visible || (selected_only && !self.sel.is_empty() && !self.sel.contains(&i)) {
                 continue;
+            }
+            let (lo, hi) = self.proj.world_bounds(i);
+            match geom::ray_box(o, d, lo, hi) {
+                None => continue,
+                Some(t) if best.is_some_and(|b| t > b.2) => continue,
+                _ => {}
             }
             let m = inst.matrix();
             for (ti, t) in self.proj.defs[inst.def].mesh.tris.iter().enumerate() {

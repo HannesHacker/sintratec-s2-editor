@@ -2,6 +2,13 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
+## v0.3.2
+
+- **Rückfrage bei Problemen:** Liegt ein Teil außerhalb des Bauraums oder kollidieren Teile (rot markiert), fragt der Editor vor dem Exportieren und Hochladen nach, statt den Druckjob still rauszugeben.
+- **Offene STLs erkennen:** Beim Laden zählt der Editor offene Kanten. Nicht wasserdichte Teile werden orange markiert und in der Problemliste genannt, weil die Schraffur dort fehlen oder überstehen kann.
+- **Flüssiger bei großen Modellen:** Die Maße der Teile werden zwischengespeichert statt bei jedem Bild aus allen Dreiecken neu gerechnet. Die automatische Prüfung kopiert die Netze nicht mehr im Fenster-Thread, der Auswahl-Umriss und die Mausauswahl rechnen deutlich weniger.
+- **Schnelleres Programm:** Das Release wird mit voller Optimierung und LTO gebaut, Slicen und Nesting laufen dadurch etwas schneller.
+
 ## v0.3.1
 
 - **Druckzeit wie in Central:** Bisher zählte der Editor nur die Teile-Schichten (ein 8-mm-Teil ergab 9 Minuten). Central rechnet zusätzlich Aufheizen des Systems (ca. 43 min), Pulver aufheizen, das Heißbett (50 Schichten) und die Isolierschichten oben (ca. 67 min) dazu. Das ist jetzt auch im Editor so, mit den Werten des gewählten Profils (PA12, GF, TPE, 50 µm, MCU-220). Pro Schicht rechnet Central mit 10 s Beschichten plus mindestens 10 s Belichten.
