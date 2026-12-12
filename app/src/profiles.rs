@@ -210,6 +210,9 @@ pub const PRG_TPE160HS: Program = prog("TPE MCU_HS_160_100um_v1", (80000.0, 150.
 pub const PRG_TPE220: Program = prog("TPE MCU_HS_220_100um_v1", (80000.0, 150.0, 120.0, 1.4), (81000.0, 98000.0, 50.0, 1.0, 25.0, 5.0), (50.0, 15.0, 100.0, 1.4), (60.0, 100.0, 1.03), (30.0, 10.0, 150.0, 1.0), 80.0);
 pub const PRG_DRY: Program = prog("No Powder - Development Config", (40000.0, 150.0, 5.0, 1.0), (40000.0, 30000.0, 500.0, 1.0, 150.0, 1.0), (2.0, 5.0, 100.0, 1.0), (60.0, 100.0, 1.0), (2.0, 5.0, 150.0, 1.0), 20.0);
 
+/// Shortest cooldown before the parts can be taken out, in minutes.
+pub const MIN_COOLDOWN_MIN: f64 = 60.0;
+
 /// Time and powder estimate the way Central computes it (minutes, mm).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Estimate {
@@ -243,7 +246,9 @@ impl Program {
         let expose = (0.133_333_34 / 13_273.229 * area_mm2 * density / 0.2).max(1.0 / 6.0);
         let layers_min = layers as f64 * (expose + recoat);
         let top_min = (1.0 / 6.0 + top_iv / 60.0) * top_n + 60.0;
-        let cooldown_min = layers as f64 * ex_h / 1000.0 * self.cool_s_per_mm / 60.0;
+        // Central's formula (s per mm of build height) gives only minutes for low jobs; in practice
+        // the parts stay in the machine at least an hour (Central also plans a 50 min system cooldown).
+        let cooldown_min = (layers as f64 * ex_h / 1000.0 * self.cool_s_per_mm / 60.0).max(MIN_COOLDOWN_MIN);
         let sys_layers = (5400.0 / sys_iv).floor();
         let powder_height_mm = job_mm * ex_m
             + sys_layers * sys_h / 1000.0 * sys_m
@@ -324,7 +329,10 @@ mod tests {
         assert!((e.layers_min - 17.0).abs() < 0.1, "{}", e.layers_min);
         assert!((e.top_min - 66.67).abs() < 0.1, "{}", e.top_min);
         assert!((e.print_min() - 143.0).abs() < 0.5);
-        assert!((e.cooldown_min - 9.35).abs() < 0.05);
+        // Central's formula gives 9.35 min here, but the cooldown is at least one hour.
+        assert_eq!(e.cooldown_min, 60.0);
+        let tall = by_id(190101).unwrap().program().estimate(1000, 0.1, area, 100.0);
+        assert!((tall.cooldown_min - 110.0 * 100.0 / 60.0).abs() < 0.01);
         // 45 × 0.15 + 18 × 0.15 + 50 × 0.1 + 20 × 0.15 = 17.45 mm on top of the job.
         assert!((e.powder_height_mm - (8.1 + 17.45)).abs() < 1e-9);
         // Every profile has a program.
