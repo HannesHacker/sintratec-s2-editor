@@ -2,6 +2,10 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
+## v0.3.2
+
+- **Abkühlzeit mindestens 1 Stunde:** „bis Entnahme“ rechnet jetzt mit mindestens einer Stunde Abkühlen im Bauraum. Die Central-Formel (110 s je mm Bauhöhe bei PA12) ergab bei niedrigen Teilen nur wenige Minuten, in der Praxis bleiben die Teile aber mindestens eine Stunde in der Maschine. Hohe Jobs rechnen weiter nach der Formel, wenn sie länger ist.
+
 ## v0.3.1
 
 - **Druckzeit wie in Central:** Bisher zählte der Editor nur die Teile-Schichten (ein 8-mm-Teil ergab 9 Minuten). Central rechnet zusätzlich Aufheizen des Systems (ca. 43 min), Pulver aufheizen, das Heißbett (50 Schichten) und die Isolierschichten oben (ca. 67 min) dazu. Das ist jetzt auch im Editor so, mit den Werten des gewählten Profils (PA12, GF, TPE, 50 µm, MCU-220). Pro Schicht rechnet Central mit 10 s Beschichten plus mindestens 10 s Belichten.
