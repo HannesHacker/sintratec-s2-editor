@@ -2,7 +2,7 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
-## v0.3.2
+## v0.3.3
 
 - **Rückfrage bei Problemen:** Liegt ein Teil außerhalb des Bauraums oder kollidieren Teile (rot markiert), fragt der Editor vor dem Exportieren und Hochladen nach, statt den Druckjob still rauszugeben.
 - **Offene STLs erkennen:** Beim Laden zählt der Editor offene Kanten. Nicht wasserdichte Teile werden orange markiert und in der Problemliste genannt, weil die Schraffur dort fehlen oder überstehen kann.
