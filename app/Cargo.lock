@@ -614,6 +614,7 @@ dependencies = [
 name = "central2-launcher"
 version = "0.3.3"
 dependencies = [
+ "bytemuck",
  "clipper2-rust",
  "crc32fast",
  "eframe",

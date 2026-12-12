@@ -3,6 +3,7 @@
 
 use crate::amprint::{self, Job, TYPE_CONTOUR, TYPE_HATCH};
 use crate::geom::{self, v3, Mesh, M3, V3};
+use crate::gpu3d;
 use crate::nest::{self, Issue, NestPart, NestResult};
 use crate::orient::{self, Orientation};
 use crate::profiles;
@@ -136,6 +137,10 @@ pub struct Editor {
     upload_watch: bool,
     /// Export (false) or upload (true) waiting for "send anyway" because of red problems.
     confirm_send: Option<bool>,
+    /// 3D views drawn on the GPU (gpu3d.rs) instead of the software painter.
+    gpu: bool,
+    /// Layer stack of the 3D preview as GPU lines, rebuilt only when its key changes.
+    stack_cache: std::cell::RefCell<Option<(u64, Arc<Vec<gpu3d::LineVert>>)>>,
 }
 
 impl Editor {
@@ -188,6 +193,8 @@ impl Editor {
             lan: lan::LanWindow::new(String::new()),
             upload_watch: false,
             confirm_send: None,
+            gpu: false,
+            stack_cache: Default::default(),
         };
         if screenshot.is_some() {
             // The check picture shows the prepare view with sample shapes.
@@ -210,6 +217,11 @@ impl Editor {
     }
 
     // ------------------------------------------------------------------ helpers
+
+    pub fn with_gpu(mut self, gpu: bool) -> Self {
+        self.gpu = gpu;
+        self
+    }
 
     fn accent(&self) -> Color32 {
         let [r, g, b] = self.prefs.accent;
@@ -1524,21 +1536,11 @@ impl Editor {
         }
         let severe: BTreeSet<usize> = self.issues.iter().filter(|i| i.severe).flat_map(|i| i.parts.clone()).collect();
         let warn: BTreeSet<usize> = self.issues.iter().filter(|i| !i.severe).flat_map(|i| i.parts.clone()).collect();
-        let total: usize = self.job_insts().iter().map(|&i| self.proj.defs[self.proj.insts[i].def].mesh.tris.len()).sum();
-        let stride = (total / 150_000).max(1);
-        let mut batch = TriBatch::default();
         let accent = self.accent();
-        if s.keepout_enabled && s.keepout_diameter > 0.0 {
-            for t in view3d::keepout_tris(&s) {
-                batch.add(&view, &t, Color32::from_rgba_unmultiplied(130, 134, 142, 150));
-            }
-        }
         let grey = if dark { Color32::from_rgb(205, 209, 215) } else { Color32::from_rgb(178, 184, 192) };
-        for i in self.job_insts() {
-            let inst = &self.proj.insts[i];
-            if !inst.visible {
-                continue;
-            }
+        let keepout_col = Color32::from_rgba_unmultiplied(130, 134, 142, 150);
+        let hover_col = Color32::from_rgb(255, 214, 10);
+        let color_of = |i: usize, inst: &Inst| {
             let mut base = grey;
             if inst.locked {
                 base = Color32::from_rgb(140, 152, 170);
@@ -1552,25 +1554,59 @@ impl Editor {
             if self.sel.contains(&i) {
                 base = lerp(base, accent, 0.25);
             }
-            let m = inst.matrix();
-            let def = &self.proj.defs[inst.def];
-            let face = self.hover_face.filter(|h| h.0 == i).map(|h| {
-                let t = def.mesh.tris[h.1];
-                let n = geom::tri_normal(&t).norm();
-                (n, n.dot(t[0]))
-            });
-            for t in def.mesh.tris.iter().step_by(stride) {
-                let mut col = base;
-                if let Some((n, d)) = face {
-                    let tn = geom::tri_normal(t).norm();
-                    if tn.dot(n) > 0.9998 && (tn.dot(t[0]) - d).abs() < 0.05 {
-                        col = Color32::from_rgb(255, 214, 10);
-                    }
+            base
+        };
+        // Faces coplanar with the hovered one (lay-flat mode), in the part's own coordinates.
+        let hover_tris = |i: usize| -> Vec<[V3; 3]> {
+            let Some((_, t)) = self.hover_face.filter(|h| h.0 == i) else { return Vec::new() };
+            let def = &self.proj.defs[self.proj.insts[i].def];
+            let t = def.mesh.tris[t];
+            let n = geom::tri_normal(&t).norm();
+            let d = n.dot(t[0]);
+            def.mesh.tris.iter().filter(|q| { let tn = geom::tri_normal(q).norm(); tn.dot(n) > 0.9998 && (tn.dot(q[0]) - d).abs() < 0.05 }).copied().collect()
+        };
+        if self.gpu {
+            // GPU: every triangle, each shape uploaded once; only matrices and colours per frame.
+            let mut scene = gpu3d::Scene::default();
+            for i in self.job_insts() {
+                let inst = &self.proj.insts[i];
+                if !inst.visible {
+                    continue;
                 }
-                batch.add(&view, &t.map(|p| m.apply(p) + inst.pos), col);
+                let m = inst.matrix();
+                scene.mesh(&self.proj.defs[inst.def].mesh, &m, inst.pos, color_of(i, inst));
+                scene.tris(hover_tris(i), &m, inst.pos, hover_col);
             }
+            if s.keepout_enabled && s.keepout_diameter > 0.0 {
+                scene.tris(view3d::keepout_tris(&s), &M3::IDENTITY, V3::default(), keepout_col);
+            }
+            painter.add(scene.into_shape(&view, rect));
+        } else {
+            let total: usize = self.job_insts().iter().map(|&i| self.proj.defs[self.proj.insts[i].def].mesh.tris.len()).sum();
+            let stride = (total / 150_000).max(1);
+            let mut batch = TriBatch::default();
+            if s.keepout_enabled && s.keepout_diameter > 0.0 {
+                for t in view3d::keepout_tris(&s) {
+                    batch.add(&view, &t, keepout_col);
+                }
+            }
+            for i in self.job_insts() {
+                let inst = &self.proj.insts[i];
+                if !inst.visible {
+                    continue;
+                }
+                let base = color_of(i, inst);
+                let m = inst.matrix();
+                let def = &self.proj.defs[inst.def];
+                for t in def.mesh.tris.iter().step_by(stride) {
+                    batch.add(&view, &t.map(|p| m.apply(p) + inst.pos), base);
+                }
+                for t in hover_tris(i) {
+                    batch.add(&view, &t.map(|p| m.apply(p) + inst.pos), hover_col);
+                }
+            }
+            painter.add(batch.into_shape());
         }
-        painter.add(batch.into_shape());
         for &i in &self.sel {
             if i < self.proj.insts.len() && self.proj.insts[i].visible && self.proj.insts[i].job == self.job {
                 let inst = &self.proj.insts[i];
@@ -2448,12 +2484,49 @@ impl Editor {
             view3d::draw_volume(&painter, &view, s.build_diameter / 2.0, s.build_height, Color32::from_gray(90), Color32::from_rgba_unmultiplied(160, 190, 230, 50));
             view3d::draw_keepout(&painter, &view, &s);
             let lo = self.layer_lo.min(hi);
+            let to_v3 = |r: &amprint::Rec, z: f64| v3(to_mm(r.x, s.origin_x_um), to_mm(r.y, s.origin_y_um), z);
             // Below the top layer only contours are drawn, always complete: thinning out segments
             // would leave random dashes. With too many, whole layers are skipped instead.
-            let total: usize = job.layers[lo..=hi].iter().map(|l| l.iter().filter(|r| r.typ != TYPE_HATCH && r.power > 0).count()).sum();
-            let stride = (total / 300_000).max(1);
+            let stack_stride = |job: &Job| {
+                let total: usize = job.layers[lo..=hi].iter().map(|l| l.iter().filter(|r| r.typ != TYPE_HATCH && r.power > 0).count()).sum();
+                (total / if self.gpu { 3_000_000 } else { 300_000 }).max(1)
+            };
             let mut segs = Vec::new();
-            for li in lo..=hi {
+            let mut first_cpu = lo;
+            if self.gpu {
+                // The stack below the top layer lives on the GPU in world coordinates: turning the
+                // view costs nothing, it is rebuilt only when layers, colours or the job change.
+                use std::hash::{Hash, Hasher};
+                let mut hs = std::collections::hash_map::DefaultHasher::new();
+                (job.layers.as_ptr() as usize, job.layers.len(), self.preview_imported, lo, hi, sc, by_part, s.origin_x_um.to_bits(), s.origin_y_um.to_bits(), s.scale_um_per_unit.to_bits()).hash(&mut hs);
+                let key = hs.finish();
+                if self.stack_cache.borrow().as_ref().is_none_or(|c| c.0 != key) {
+                    let stride = stack_stride(job);
+                    let mut verts = Vec::new();
+                    for li in (lo..hi).filter(|li| (hi - li) % stride == 0) {
+                        let layer = &job.layers[li];
+                        let z = z0 + li as f64 * h;
+                        for k in 1..layer.len() {
+                            let (a, b) = (&layer[k - 1], &layer[k]);
+                            if !sc || b.typ != TYPE_CONTOUR || b.power == 0 {
+                                continue;
+                            }
+                            let c = col(b, k, li);
+                            verts.push(gpu3d::line_vert(to_v3(a, z), c));
+                            verts.push(gpu3d::line_vert(to_v3(b, z), c));
+                        }
+                    }
+                    *self.stack_cache.borrow_mut() = Some((key, Arc::new(verts)));
+                }
+                let mut scene = gpu3d::Scene::default();
+                if let Some((key, verts)) = &*self.stack_cache.borrow() {
+                    scene.lines(*key, verts.clone());
+                }
+                painter.add(scene.into_shape(&view, rect));
+                first_cpu = hi;
+            }
+            let stride = if first_cpu == hi { 1 } else { stack_stride(job) };
+            for li in first_cpu..=hi {
                 let full = li == hi;
                 if !full && (hi - li) % stride != 0 {
                     continue;
@@ -2467,9 +2540,7 @@ impl Editor {
                     if !visible(b) || (!full && (b.typ == TYPE_HATCH || b.power == 0)) {
                         continue;
                     }
-                    let pa = view.project(v3(to_mm(a.x, s.origin_x_um), to_mm(a.y, s.origin_y_um), z));
-                    let pb = view.project(v3(to_mm(b.x, s.origin_x_um), to_mm(b.y, s.origin_y_um), z));
-                    if let (Some(pa), Some(pb)) = (pa, pb) {
+                    if let (Some(pa), Some(pb)) = (view.project(to_v3(a, z)), view.project(to_v3(b, z))) {
                         segs.push((pa.0, pb.0, col(b, k, li)));
                     }
                 }
