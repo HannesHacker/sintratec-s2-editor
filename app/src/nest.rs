@@ -35,6 +35,8 @@ pub struct NestResult {
     pub tries: usize,
     /// Sum of the part tops: tie-breaker between results of the same height (lower = more compact).
     sum_top: f64,
+    /// Orientation variant chosen per part index (for the next search step).
+    variant: Vec<Option<u16>>,
 }
 
 /// A part as columns of voxel bits along Z (already thickened by half the part gap).
@@ -465,7 +467,7 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
     let mut voxels = voxels.into_iter().map(|x| x.unwrap());
     let mut cache: HashMap<(usize, [i64; 9]), Arc<Vec<Vox>>> = HashMap::new();
     for (k, _) in &keys {
-        cache.insert(*k, Arc::new(voxels.by_ref().take(per_key).collect()));
+        cache.insert(*k, Arc::new(distinct(voxels.by_ref().take(per_key).collect())));
     }
     let mut base_grid = Grid::new(s, v, s.build_height);
     for p in parts.iter().filter(|p| p.locked) {
@@ -503,6 +505,9 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
     let first = run_once(parts, &first_plan, &cache, &base_grid, s, cancel, deadline, true, &mut |f| {
         progress(0.3 + 0.4 * f, "Erste Platzierung".into());
     })?;
+    // From here on every part keeps its orientation unless a search step changes it, so a step
+    // only searches positions (all orientations again only for parts set free).
+    let first_plan = Plan { force: first.variant.clone(), ..first_plan };
     let best = Mutex::new((score(&first), first_plan, first));
     let tries = AtomicUsize::new(1);
     if movable.len() >= 2 && Instant::now() < deadline {
@@ -523,6 +528,7 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
                         let Some(r) = run_once(parts, &plan, cache, base_grid, s, cancel, deadline, false, &mut |_| {}) else { return };
                         tries.fetch_add(1, Ordering::Relaxed);
                         let sc = score(&r);
+                        let plan = Plan { force: r.variant.clone(), ..plan };
                         let mut b = best.lock().unwrap();
                         if sc < b.0 {
                             *b = (sc, plan.clone(), r);
@@ -538,6 +544,7 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
                         }
                         tries.fetch_add(1, Ordering::Relaxed);
                         let sc = score(&r);
+                        let plan = Plan { force: r.variant.clone(), ..plan };
                         // Accept equal results too, so the search can wander across plateaus.
                         if sc <= cur.0 {
                             cur = (sc, plan.clone());
@@ -574,11 +581,35 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
     Some(res)
 }
 
+/// Drop orientations that give the same voxels (symmetric parts: a box has 72 orientations but
+/// only a handful of different shapes), lowest first so they set a tight bound for the others.
+fn distinct(mut vs: Vec<Vox>) -> Vec<Vox> {
+    use std::hash::{Hash, Hasher};
+    let mut seen: HashMap<u64, Vec<usize>> = HashMap::new();
+    let mut keep = vec![false; vs.len()];
+    for n in 0..vs.len() {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (vs[n].dims, &vs[n].cols).hash(&mut h);
+        let same = seen.entry(h.finish()).or_default();
+        if !same.iter().any(|&m| vs[m].dims == vs[n].dims && vs[m].cols == vs[n].cols) {
+            same.push(n);
+            keep[n] = true;
+        }
+    }
+    let mut n = 0;
+    vs.retain(|_| {
+        n += 1;
+        keep[n - 1]
+    });
+    vs.sort_by_key(|v| (v.dims.2, v.dims.0 * v.dims.1));
+    vs
+}
+
 /// Lowest spot for one variant: (top, −contact, distance² to the centre, gi, gj, gk), smaller is
 /// better. Only spots better than `limit` count.
 type Spot = (usize, i32, i64, usize, usize, usize);
 
-fn best_spot(g: &Grid, vx: &Vox, step: usize, mut limit: Option<Spot>) -> Option<Spot> {
+fn best_spot(g: &Grid, vx: &Vox, step: usize, mut limit: Option<Spot>, shared: Option<&AtomicUsize>) -> Option<Spot> {
     if vx.dims.0 > g.n || vx.dims.1 > g.n || vx.dims.2 > g.nz {
         return None;
     }
@@ -591,7 +622,11 @@ fn best_spot(g: &Grid, vx: &Vox, step: usize, mut limit: Option<Spot>) -> Option
             if d2 > c * c {
                 continue;
             }
-            let lim_top = limit.map(|b| b.0).unwrap_or(usize::MAX);
+            // `shared`: best top found by the other threads (ties still count, so only above it stops).
+            let lim_top = limit.map(|b| b.0).unwrap_or(usize::MAX).min(shared.map_or(usize::MAX, |a| a.load(Ordering::Relaxed)));
+            if vx.dims.2 > lim_top {
+                return best;
+            }
             for gk in 0..=g.nz - vx.dims.2 {
                 let top = gk + vx.dims.2;
                 if top > lim_top {
@@ -602,6 +637,9 @@ fn best_spot(g: &Grid, vx: &Vox, step: usize, mut limit: Option<Spot>) -> Option
                     if limit.is_none_or(|b| spot < b) {
                         limit = Some(spot);
                         best = Some(spot);
+                        if let Some(a) = shared {
+                            a.fetch_min(top, Ordering::Relaxed);
+                        }
                     }
                     break;
                 }
@@ -625,7 +663,7 @@ fn run_once(
 ) -> Option<NestResult> {
     let mut g = base.clone();
     let step = s.nest_xy_step.max(1.0) as usize;
-    let mut res = NestResult::default();
+    let mut res = NestResult { variant: vec![None; parts.len()], ..Default::default() };
     let mut top_mm: f64 = parts.iter().filter(|p| p.locked).map(|p| p.pos.z + p.mesh.transformed(&p.rot, V3::default()).bounds().1.z).fold(0.0, f64::max);
     for (n, &i) in plan.order.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -641,11 +679,12 @@ fn run_once(
         let variants = &cache[&rot_key(p.def, &p.rot)];
         let search = |pick: &[usize]| -> Option<(Spot, usize)> {
             if par && pick.len() > 1 {
-                par_map(pick, |&vi| best_spot(&g, &variants[vi], step, None).map(|sp| (sp, vi))).into_iter().flatten().min()
+                let top = AtomicUsize::new(usize::MAX);
+                par_map(pick, |&vi| best_spot(&g, &variants[vi], step, None, Some(&top)).map(|sp| (sp, vi))).into_iter().flatten().min()
             } else {
                 let mut b: Option<(Spot, usize)> = None;
                 for &vi in pick {
-                    if let Some(sp) = best_spot(&g, &variants[vi], step, b.map(|x| x.0)) {
+                    if let Some(sp) = best_spot(&g, &variants[vi], step, b.map(|x| x.0), None) {
                         b = Some((sp, vi));
                     }
                 }
@@ -667,6 +706,7 @@ fn run_once(
                 top_mm = top_mm.max(corner.z + vx.top);
                 res.sum_top += corner.z + vx.top;
                 res.placed.push(Placement { id: p.id, rot: vx.rot, pos });
+                res.variant[i] = Some(vi as u16);
             }
         }
     }
@@ -1094,7 +1134,7 @@ mod tests {
 }
 #[cfg(test)]
 mod bench {
-    //! Packing benchmark: `cargo test --release bench_nest -- --ignored --nocapture` (GAP=… sets the part gap).
+    //! Packing benchmark: `cargo test --release bench_nest -- --ignored --nocapture` (GAP=… part gap, VOX=… voxel size).
     use super::*;
     fn boxm(x: f64, y: f64, z: f64) -> Arc<Mesh> {
         let sc = M3([[x, 0.0, 0.0], [0.0, y, 0.0], [0.0, 0.0, z]]);
@@ -1109,6 +1149,9 @@ mod bench {
         let mut s = Settings { nest_time_limit: t, nest_rotation: rot, ..Default::default() };
         if let Ok(g) = std::env::var("GAP") {
             s.part_gap = g.parse().unwrap();
+        }
+        if let Ok(v) = std::env::var("VOX") {
+            s.voxel_size = v.parse().unwrap();
         }
         let cancel = AtomicBool::new(false);
         let st = Instant::now();
@@ -1135,3 +1178,4 @@ mod bench {
         run("Auffüllen 40x20x10, nur Z, 20 s", &fill, NestRotation::ZOnly, 20.0);
     }
 }
+
