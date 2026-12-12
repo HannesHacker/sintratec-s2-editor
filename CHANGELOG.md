@@ -2,6 +2,15 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
+## v0.3.4
+
+- **Abstände stimmen jetzt wirklich:** Bisher lagen Teile nach dem Nesting teils nur 2 bis 2,5 mm auseinander, obwohl 3 mm eingestellt waren (die Prüfung meldete dann „Abstand Teil–Teil unter 3,0 mm“). Jetzt hält das Nesting den eingestellten Abstand zu Teilen, Wand und Sensorfleck sicher ein. Bei gleicher Einstellung wird der Bauraum dadurch etwas höher. Wer enger packen will, stellt den Abstand Teil–Teil kleiner (z. B. 2 mm).
+- **Nesting nutzt alle Prozessorkerne:** Voxelisieren, erste Platzierung und das Verbessern laufen parallel. Beim Auffüllen des Bauraums passen dadurch in derselben Zeit deutlich mehr Teile hinein (Test: 174 statt 119 Teile in 20 s).
+- **Verbessern sucht gezielt:** Die Suche merkt sich die beste Lösung, probiert verschiedene Startreihenfolgen (nach Volumen, Höhe, Grundfläche) und variiert neben der Reihenfolge auch die Drehung einzelner Teile.
+- **Teile legen sich an:** Bei gleicher Höhe wählt das Nesting den Platz, an dem das Teil an Nachbarteilen oder der Wand anliegt, statt möglichst nah zur Mitte. So bleiben weniger Lücken.
+- **Feinverdichtung:** Zum Schluss rutschen die Teile auf einem viermal feineren Raster (0,25 mm) nach unten und, wenn sie dadurch weiter fallen, zur Seite. Das spart im Test 9 bis 13 mm Bauhöhe.
+- **Fehlalarm Sensorfleck behoben:** Die Prüfung meldete „Teil ragt in den Sensorfleck“ bei Teilen, deren senkrechte Seitenfläche genau auf Höhe Y = 0 lag, auch wenn sie weit weg waren.
+
 ## v0.3.1
 
 - **Druckzeit wie in Central:** Bisher zählte der Editor nur die Teile-Schichten (ein 8-mm-Teil ergab 9 Minuten). Central rechnet zusätzlich Aufheizen des Systems (ca. 43 min), Pulver aufheizen, das Heißbett (50 Schichten) und die Isolierschichten oben (ca. 67 min) dazu. Das ist jetzt auch im Editor so, mit den Werten des gewählten Profils (PA12, GF, TPE, 50 µm, MCU-220). Pro Schicht rechnet Central mit 10 s Beschichten plus mindestens 10 s Belichten.
