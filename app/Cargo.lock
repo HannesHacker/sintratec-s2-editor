@@ -614,6 +614,7 @@ dependencies = [
 name = "central2-launcher"
 version = "0.3.3"
 dependencies = [
+ "clipper2-rust",
  "crc32fast",
  "eframe",
  "egui",
@@ -658,6 +659,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "052af7878466feccda12ba7a6a67d019d712f296809559b47c12c8cc196d3a9a"
 dependencies = [
  "error-code",
+]
+
+[[package]]
+name = "clipper2-rust"
+version = "2.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a819bf1ac62433c3cafaa74a58450ddc961539fc17f6a380c7977c68f0660ca5"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]

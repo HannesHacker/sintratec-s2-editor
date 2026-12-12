@@ -7,6 +7,7 @@ Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automa
 - **Rückfrage bei Problemen:** Liegt ein Teil außerhalb des Bauraums oder kollidieren Teile (rot markiert), fragt der Editor vor dem Exportieren und Hochladen nach, statt den Druckjob still rauszugeben.
 - **Offene STLs erkennen:** Beim Laden zählt der Editor offene Kanten. Nicht wasserdichte Teile werden orange markiert und in der Problemliste genannt, weil die Schraffur dort fehlen oder überstehen kann.
 - **Flüssiger bei großen Modellen:** Die Maße der Teile werden zwischengespeichert statt bei jedem Bild aus allen Dreiecken neu gerechnet. Die automatische Prüfung kopiert die Netze nicht mehr im Fenster-Thread, der Auswahl-Umriss und die Mausauswahl rechnen deutlich weniger.
+- **Saubere Konturen bei filigranen Teilen:** Der Versatz von Kontur und Schraffur nach innen rechnet jetzt mit der Polygon-Bibliothek Clipper2. Bei dünnen Wänden und spitzen Ecken kann der Laser dadurch nicht mehr über die Teilkante hinausfahren. Wände dünner als der doppelte Versatz bekommen dort keine Kontur bzw. Schraffur mehr, statt einer verdrehten Bahn. Überlappende Körper eines Teils (mehrere Körper in einer STL) werden zusammengefasst und auch im Überlapp schraffiert.
 - **Schnelleres Programm:** Das Release wird mit voller Optimierung und LTO gebaut, Slicen und Nesting laufen dadurch etwas schneller.
 
 ## v0.3.1
