@@ -1978,7 +1978,7 @@ impl Editor {
                     ui.label(egui::RichText::new(format!("≈ {}", hms(t))).font(theme::bold(13.0)));
                     ui.end_row();
                     ui.label(egui::RichText::new("❄").color(theme::ACCENT));
-                    ui.label(egui::RichText::new("bis Entnahme").color(p.muted)).on_hover_text("Druckzeit plus Abkühlen im Bauraum, danach können die Teile heraus.");
+                    ui.label(egui::RichText::new("bis Entnahme").color(p.muted)).on_hover_text("Druckzeit plus Abkühlen im Bauraum (mindestens 1 Stunde), danach können die Teile heraus.");
                     ui.label(egui::RichText::new(format!("≈ {}", hms(t + cool))).font(theme::bold(13.0)));
                     ui.end_row();
                     row(ui, "⚖", "Teilegewicht", format!("≈ {part_g:.0} g"));
