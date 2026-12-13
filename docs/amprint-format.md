@@ -46,7 +46,7 @@ Danach je Schicht: `uint32 n`, dann `n` Datensätze à 20 Byte (`int32` × 5):
 
 | Feld | Bedeutung | Beobachtete Werte |
 |---|---|---|
-| x, y | Koordinate, vermutlich µm, (0,0) = Bettmitte | Lampe: X −68,3…52,3 mm, Y ±60,4 mm |
+| x, y | Koordinate in µm, (0,0) = Bettmitte | Lampe: X −68,3…52,3 mm, Y ±60,4 mm |
 | power | Laser beim Fahren zu diesem Punkt | 0 = Sprung, 100 = belichten |
 | speed | Bewegungsparameter | 3000000; 30000000 bei Sprüngen innerhalb der Schraffur |
 | type | Vektortyp | 200 = Schraffur, 300 = Kontur |
@@ -59,8 +59,17 @@ Kein Footer.
 - Schraffurabstand ca. 0,128 mm, Winkel wechselt je Schicht zwischen 135° und 45°.
 - Schicht 0 ist die erste Schicht mit Geometrie (keine leeren Schichten).
 
+### Vergleich mit dem Editor (`samples/central/richtungstest_190101.amprint`, Dez. 2026)
+
+Richtungstest-STL (Würfel 10 mm auf +X, 5 mm auf +Y, 2 mm im Ursprung) in Central 2 geslict, Profil 190101 (PA12 Balanced, MCU-160 ohne Rampen), in Central verschoben. Gemessen mit `app/src/compare.rs`:
+
+- Achsen wie in der STL (nicht gespiegelt, nicht gedreht). Einheit **µm** bestätigt: Konturmaße = STL-Maß × 1,046 − 2 × 0,19 mm.
+- Schrumpfausgleich 1,046 (XY, um die Mitte des ganzen STL) und 1,020 (Z): 10-mm-Würfel = 102 Schichten, 5 mm = 51, 2 mm = 20.
+- Kontur 0,19 mm innerhalb der Außenkante, Schraffurenden 0,06 mm innerhalb der Kontur (also 0,25 mm Einzug), Schraffurabstand 0,130 mm, 45° in geraden und 135° in ungeraden Schichten, ein gemeinsames Raster für alle Teile einer Schicht.
+- Konturen gegen den Uhrzeigersinn. Der **Startpunkt der Kontur wandert** von Schicht zu Schicht zu einer anderen Ecke (Naht verteilen).
+- Jede Schraffurlinie hat **3 mm Vor- und Nachlauf ohne Laser** im Scan-Tempo (`power 0`, `speed 3000000`, Typ 200): Sprung (30000000) zum Anlaufpunkt, 3 mm anfahren, belichten, 3 mm auslaufen. Die erste Linie einer Schicht beginnt ohne Vorlauf. Dadurch reicht die Datei bis 3 mm über die Teile hinaus.
+
 ## Offene Punkte
 
-- Einheit µm nicht gesichert: Die Lampe reicht bis X = −68 mm, der Bauraum wird mit Ø 130 mm angegeben.
 - Schichtdicke steht nicht in der Datei (Annahme 0,1 mm).
 - Sperrzylinder in Sintratec Central am Rand, geschätzt X = +65 mm, Y = 0, Ø 20 mm.

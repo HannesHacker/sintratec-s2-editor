@@ -92,6 +92,7 @@ Die App sucht beim Start nach dem neuesten Release und bietet das Update an (ab 
 - `docs/amprint-format.md`: Aufbau des `.amprint`-Formats
 - `tools/amprint.py`: Python-Werkzeug zum Lesen, Schreiben und Prüfen von `.amprint`
 - `samples/`: Beispieldateien aus der Original-Software
+- `samples/central/`: Vergleichspaare STL + Central-Export (`<name>_<Profil-ID>.amprint`). `cargo test central_reference -- --nocapture` in `app/` slict jede STL mit dem Editor und zeigt Merkmal für Merkmal, wo er von Central abweicht
 - `tests/`: Tests (`python -m pytest tests`)
 
 ## .amprint aus der App prüfen
