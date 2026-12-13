@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "central2-launcher"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "bytemuck",
  "clipper2-rust",

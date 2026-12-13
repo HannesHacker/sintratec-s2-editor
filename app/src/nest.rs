@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 pub struct NestPart {
     pub id: usize,
     pub def: usize,
+    /// The part as designed (unscaled): the nesting grows it like the slicer does (`placed_shape`).
     pub mesh: Arc<Mesh>,
     pub rot: M3,
     pub pos: V3,
@@ -39,14 +40,20 @@ pub struct NestResult {
     variant: Vec<Option<u16>>,
 }
 
-/// A part as columns of voxel bits along Z (already thickened by half the part gap).
+/// A part as columns of voxel bits along Z: `raw` holds every cell the part touches (that is what
+/// a placed part leaves in the grid), `cols` all cells closer than the part gap (what must be free
+/// to place it). Testing the grown shape against raw neighbours keeps the gap exact on the voxel
+/// lattice; growing both parts by half the gap loses up to a voxel to rounding.
 struct Vox {
     rot: M3,
     /// Rotated-mesh coordinates of the corner of voxel (0,0,0).
     origin: V3,
     dims: (usize, usize, usize),
     cols: Vec<(usize, usize, Vec<u64>)>,
+    raw: Vec<(usize, usize, Vec<u64>)>,
     top: f64, // rotated mesh max z − origin.z
+    /// Height of the (grown) part.
+    h: f64,
 }
 
 /// A part on the fine grid: its voxels and cell.
@@ -55,7 +62,9 @@ type Placed = (Arc<Vox>, (usize, usize, usize));
 #[derive(Clone)]
 struct Grid {
     v: f64,
-    r: f64,
+    /// Coordinates of the corner of cell (0,0,0): the grid reaches a part's growth beyond the
+    /// volume, so a part can sit right at the wall or floor.
+    lo: V3,
     n: usize,
     nz: usize,
     w: usize,
@@ -66,24 +75,27 @@ impl Grid {
     /// Empty volume with voxel size `v`, up to `height` (cells above are blocked).
     fn new(s: &Settings, v: f64, height: f64) -> Grid {
         let r = s.build_diameter / 2.0;
-        let n = (s.build_diameter / v).ceil() as usize;
-        let nz = (height.min(s.build_height) / v).ceil().max(1.0) as usize;
+        let m = pad_cells(s, v);
+        let n = (s.build_diameter / v).ceil() as usize + 2 * m;
+        let nz = (height.min(s.build_height) / v).ceil().max(1.0) as usize + m;
         let w = nz.div_ceil(64);
-        let mut g = Grid { v, r, n, nz, w, bits: vec![0; n * n * w] };
-        let half = s.part_gap / 2.0;
-        let rmax = r - s.wall_gap + half;
-        let (zlo, zhi) = (s.floor_gap - half, s.build_height - s.top_gap + half);
+        let lo = v3(-r - m as f64 * v, -r - m as f64 * v, -(m as f64) * v);
+        let mut g = Grid { v, lo, n, nz, w, bits: vec![0; n * n * w] };
+        // Parts are tested grown by the part gap (+ voxel slack), so the margins shrink by it.
+        let gap = s.part_gap;
+        let rmax = r - s.wall_gap + gap;
+        let (zlo, zhi) = (s.floor_gap - gap, s.build_height - s.top_gap + gap);
         for i in 0..n {
             for j in 0..n {
-                let (x, y) = (-r + (i as f64 + 0.5) * v, -r + (j as f64 + 0.5) * v);
+                let (x, y) = (lo.x + (i as f64 + 0.5) * v, lo.y + (j as f64 + 0.5) * v);
                 // − half a voxel diagonal: cells are tested at their centre
                 let outside = (x * x + y * y).sqrt() > rmax - v * 0.71;
                 let in_keepout = s.keepout_enabled && s.keepout_diameter > 0.0
                     // + half a voxel diagonal: cells are tested at their centre
-                    && ((x - s.keepout_x).powi(2) + (y - s.keepout_y).powi(2)).sqrt() < s.keepout_diameter / 2.0 + half + v * 0.71;
+                    && ((x - s.keepout_x).powi(2) + (y - s.keepout_y).powi(2)).sqrt() < s.keepout_diameter / 2.0 + v * 0.71;
                 for k in 0..nz {
-                    let z = (k as f64 + 0.5) * v;
-                    let keep = in_keepout && z > s.keepout_z_from - half && z < s.keepout_z_to + half;
+                    let z = lo.z + (k as f64 + 0.5) * v;
+                    let keep = in_keepout && z > s.keepout_z_from - gap && z < s.keepout_z_to + gap;
                     if outside || keep || z < zlo || z > zhi {
                         g.set(i, j, k);
                     }
@@ -94,6 +106,16 @@ impl Grid {
             }
         }
         g
+    }
+    /// World position of the corner of cell (gi, gj, gk).
+    fn corner(&self, gi: usize, gj: usize, gk: usize) -> V3 {
+        self.lo + v3(gi as f64, gj as f64, gk as f64) * self.v
+    }
+    /// The cell whose corner is nearest to `c`, if it is inside the grid.
+    fn cell_at(&self, c: V3) -> Option<(usize, usize, usize)> {
+        let d = (c - self.lo) * (1.0 / self.v);
+        let (i, j, k) = (d.x.round(), d.y.round(), d.z.round());
+        (i >= 0.0 && j >= 0.0 && k >= 0.0).then_some((i as usize, j as usize, k as usize))
     }
     fn col(&self, i: usize, j: usize) -> &[u64] {
         let o = (i * self.n + j) * self.w;
@@ -132,7 +154,7 @@ impl Grid {
             if n == skip || gi + vx.dims.0 <= i0 || *gi >= i1 || gj + vx.dims.1 <= j0 || *gj >= j1 {
                 continue;
             }
-            for (ci, cj, bits) in &vx.cols {
+            for (ci, cj, bits) in &vx.raw {
                 let (i, j) = (gi + ci, gj + cj);
                 if i >= i0 && i < i1 && j >= j0 && j < j1 {
                     let o = (i * self.n + j) * self.w;
@@ -142,7 +164,7 @@ impl Grid {
         }
     }
     fn place(&mut self, p: &Vox, gi: usize, gj: usize, gk: usize) {
-        for (ci, cj, bits) in &p.cols {
+        for (ci, cj, bits) in &p.raw {
             let o = ((gi + ci) * self.n + gj + cj) * self.w;
             or_shifted(&mut self.bits[o..o + self.w], bits, gk);
         }
@@ -179,17 +201,32 @@ fn or_shifted(world: &mut [u64], bits: &[u64], shift: usize) {
     }
 }
 
-/// Half a voxel's space diagonal (in voxels): cells only count as part when their centre is
-/// inside, so the part can reach this far beyond them. Added to the thickening, the part gap holds.
+/// Half a voxel's space diagonal (in voxels): a point of a part lies at most this far from the
+/// centre of a cell it marks, for each of the two parts, so the growth adds it twice.
 const DIAG: f64 = 0.87;
 
+/// Growth slack (in voxels) of the coarse search: exact for faces along the axes, a few tenths
+/// of a millimetre short for slanted ones. The fine pass (`compact`) checks with the exact slack
+/// `2 × DIAG` and pushes such parts apart, so the coarse grid does not waste a voxel per gap.
+const COARSE: f64 = 0.999;
+
+/// Empty cells around a voxelized part (its growth plus one).
+fn pad_cells(s: &Settings, v: f64) -> usize {
+    ((s.part_gap + 2.0 * DIAG * v) / v).ceil() as usize + 1
+}
+
 /// Voxelize the rotated mesh at voxel size `v`, thickened by half the part gap plus `extra` mm.
+/// The part as it is printed: rotated, then grown by the shrink compensation exactly like the
+/// slicer and the check do (`slice::scale_part`, which moves along with the part).
+fn placed_shape(mesh: &Mesh, rot: &M3, s: &Settings) -> Mesh {
+    crate::slice::scale_part(&mesh.transformed(rot, V3::default()), s)
+}
+
 fn voxelize(mesh: &Mesh, rot: M3, s: &Settings, v: f64, extra: f64) -> Vox {
-    let tris: Vec<Tri> = mesh.tris.iter().map(|t| t.map(|p| rot.apply(p))).collect();
-    let m = Mesh { tris };
+    let m = placed_shape(mesh, &rot, s);
     let (lo, hi) = m.bounds();
-    let rv = (s.part_gap / 2.0 + extra) / v;
-    let pad = rv.ceil() as usize + 1;
+    let rv = (s.part_gap + extra) / v;
+    let pad = rv.ceil() as usize + 1; // ≤ pad_cells(s, v), the grid's margin
     let origin = lo - v3(pad as f64, pad as f64, pad as f64) * v;
     let dims = (
         ((hi.x - lo.x) / v).ceil() as usize + 2 * pad,
@@ -216,10 +253,16 @@ fn voxelize(mesh: &Mesh, rot: M3, s: &Settings, v: f64, extra: f64) -> Vox {
                 bins[i * dims.1 + j].push(n as u32);
             }
         }
-        // Surface samples keep walls thinner than a voxel.
-        for p in [t[0], t[1], t[2], (t[0] + t[1] + t[2]) * (1.0 / 3.0)] {
-            let c = cell(p);
-            grid[idx(c.0, c.1) + c.2 / 64] |= 1 << (c.2 % 64);
+        // Mark every cell the surface passes through (samples at most half a voxel apart), so
+        // the cells cover the whole part, thin walls included.
+        let longest = (t[1] - t[0]).len().max((t[2] - t[1]).len()).max((t[0] - t[2]).len());
+        let k = ((longest / (v * 0.5)).ceil() as usize).max(1);
+        for a in 0..=k {
+            for b in 0..=k - a {
+                let (u, w2) = (a as f64 / k as f64, b as f64 / k as f64);
+                let c = cell(t[0] + (t[1] - t[0]) * u + (t[2] - t[0]) * w2);
+                grid[idx(c.0, c.1) + c.2 / 64] |= 1 << (c.2 % 64);
+            }
         }
     }
     let mut hits = Vec::new();
@@ -245,14 +288,24 @@ fn voxelize(mesh: &Mesh, rot: M3, s: &Settings, v: f64, extra: f64) -> Vox {
             }
         }
     }
-    // Thicken by half the part gap (sphere): neighbour columns, smeared along Z.
+    // Grow by the part gap (sphere): each column is smeared along Z once per height, then
+    // ORed into the neighbour columns with the height the sphere has there.
     let r = rv.ceil() as isize;
     let mut out = vec![0u64; grid.len()];
+    let mut smear: Vec<Vec<u64>> = Vec::new();
     for i in 0..dims.0 {
         for j in 0..dims.1 {
             let src = &grid[idx(i, j)..idx(i, j) + w];
             if src.iter().all(|b| *b == 0) {
                 continue;
+            }
+            smear.clear();
+            smear.push(src.to_vec());
+            for sft in 1..=r as usize {
+                let mut c = smear[sft - 1].clone();
+                or_shifted(&mut c, src, sft);
+                shr_or(&mut c, src, sft);
+                smear.push(c);
             }
             for di in -r..=r {
                 for dj in -r..=r {
@@ -264,39 +317,39 @@ fn voxelize(mesh: &Mesh, rot: M3, s: &Settings, v: f64, extra: f64) -> Vox {
                     if ti < 0 || tj < 0 || ti >= dims.0 as isize || tj >= dims.1 as isize {
                         continue;
                     }
-                    let dz = (rv * rv - d2).sqrt().floor() as usize;
+                    let dz = ((rv * rv - d2).sqrt().floor() as usize).min(smear.len() - 1);
                     let o = idx(ti as usize, tj as usize);
-                    for sft in 0..=dz {
-                        for (k, &b) in src.iter().enumerate() {
-                            // up
-                            let (ws, bs) = (sft / 64, sft % 64);
-                            if k + ws < w {
-                                out[o + k + ws] |= b << bs;
-                            }
-                            if bs > 0 && k + ws + 1 < w {
-                                out[o + k + ws + 1] |= b >> (64 - bs);
-                            }
-                            // down
-                            if k >= ws {
-                                out[o + k - ws] |= b >> bs;
-                            }
-                            if bs > 0 && k > ws {
-                                out[o + k - ws - 1] |= b << (64 - bs);
-                            }
-                        }
+                    for (t, &b) in out[o..o + w].iter_mut().zip(&smear[dz]) {
+                        *t |= b;
                     }
                 }
             }
         }
     }
-    let cols = (0..dims.0)
-        .flat_map(|i| (0..dims.1).map(move |j| (i, j)))
-        .filter_map(|(i, j)| {
-            let c = out[idx(i, j)..idx(i, j) + w].to_vec();
-            c.iter().any(|b| *b != 0).then_some((i, j, c))
-        })
-        .collect();
-    Vox { rot, origin, dims, cols, top: hi.z - origin.z }
+    let collect = |g: &[u64]| -> Vec<(usize, usize, Vec<u64>)> {
+        (0..dims.0)
+            .flat_map(|i| (0..dims.1).map(move |j| (i, j)))
+            .filter_map(|(i, j)| {
+                let c = g[idx(i, j)..idx(i, j) + w].to_vec();
+                c.iter().any(|b| *b != 0).then_some((i, j, c))
+            })
+            .collect()
+    };
+    let (cols, raw) = (collect(&out), collect(&grid));
+    Vox { rot, origin, dims, cols, raw, top: hi.z - origin.z, h: hi.z - lo.z }
+}
+
+/// `world |= bits >> shift` (downwards along Z).
+fn shr_or(world: &mut [u64], bits: &[u64], shift: usize) {
+    let (ws, bs) = (shift / 64, shift % 64);
+    for (k, &b) in bits.iter().enumerate() {
+        if k >= ws {
+            world[k - ws] |= b >> bs;
+        }
+        if bs > 0 && k > ws {
+            world[k - ws - 1] |= b << (64 - bs);
+        }
+    }
 }
 
 fn vertical_hit(t: &Tri, x: f64, y: f64) -> Option<f64> {
@@ -447,7 +500,7 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
                 if cancel.load(Ordering::Relaxed) {
                     return None;
                 }
-                let vx = voxelize(&parts[i].mesh, r, s, v, v * DIAG);
+                let vx = voxelize(&parts[i].mesh, r, s, v, v * COARSE);
                 done.fetch_add(1, Ordering::Relaxed);
                 Some(vx)
             })
@@ -470,11 +523,8 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
     }
     let mut base_grid = Grid::new(s, v, s.build_height);
     for p in parts.iter().filter(|p| p.locked) {
-        let vx = voxelize(&p.mesh, p.rot, s, v, v * DIAG);
-        let c = p.pos + vx.origin;
-        let gi = ((c.x + base_grid.r) / base_grid.v).round().max(0.0) as usize;
-        let gj = ((c.y + base_grid.r) / base_grid.v).round().max(0.0) as usize;
-        let gk = (c.z / base_grid.v).round().max(0.0) as usize;
+        let vx = voxelize(&p.mesh, p.rot, s, v, v * COARSE);
+        let Some((gi, gj, gk)) = base_grid.cell_at(p.pos + vx.origin) else { continue };
         if gi + vx.dims.0 <= base_grid.n && gj + vx.dims.1 <= base_grid.n && gk + vx.dims.2 <= base_grid.w * 64 {
             base_grid.place(&vx, gi, gj, gk);
         }
@@ -511,7 +561,13 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
     let first_plan = Plan { force: first.variant.clone(), ..first_plan };
     let best = Mutex::new((score(&first), first_plan, first));
     let tries = AtomicUsize::new(1);
-    if movable.len() >= 2 && Instant::now() < deadline {
+    // Nothing to improve when every part already stands on the floor in its lowest orientation.
+    let lowest = movable.iter().map(|&i| cache[&rot_key(parts[i].def, &parts[i].rot)].iter().map(|vx| vx.h).fold(f64::MAX, f64::min)).fold(0.0, f64::max);
+    let optimal = {
+        let b = best.lock().unwrap();
+        b.2.unplaced.is_empty() && b.2.height <= s.floor_gap + lowest + v
+    };
+    if movable.len() >= 2 && !optimal && Instant::now() < deadline {
         let stop = AtomicBool::new(false);
         std::thread::scope(|sc| {
             for w in 0..threads() {
@@ -665,7 +721,7 @@ fn run_once(
     let mut g = base.clone();
     let step = s.nest_xy_step.max(1.0) as usize;
     let mut res = NestResult { variant: vec![None; parts.len()], ..Default::default() };
-    let mut top_mm: f64 = parts.iter().filter(|p| p.locked).map(|p| p.pos.z + p.mesh.transformed(&p.rot, V3::default()).bounds().1.z).fold(0.0, f64::max);
+    let mut top_mm: f64 = parts.iter().filter(|p| p.locked).map(|p| p.pos.z + placed_shape(&p.mesh, &p.rot, s).bounds().1.z).fold(0.0, f64::max);
     for (n, &i) in plan.order.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return None;
@@ -702,7 +758,7 @@ fn run_once(
             Some(((_, _, _, gi, gj, gk), vi)) => {
                 let vx = &variants[vi];
                 g.place(vx, gi, gj, gk);
-                let corner = v3(-g.r + gi as f64 * g.v, -g.r + gj as f64 * g.v, gk as f64 * g.v);
+                let corner = g.corner(gi, gj, gk);
                 let pos = corner - vx.origin;
                 top_mm = top_mm.max(corner.z + vx.top);
                 res.sum_top += corner.z + vx.top;
@@ -717,7 +773,7 @@ fn run_once(
 }
 
 fn density(parts: &[NestPart], res: &NestResult, s: &Settings) -> f64 {
-    let vol: f64 = parts.iter().filter(|p| p.locked || res.placed.iter().any(|q| q.id == p.id)).map(|p| p.mesh.volume() * det(&p.rot).abs()).sum();
+    let vol: f64 = parts.iter().filter(|p| p.locked || res.placed.iter().any(|q| q.id == p.id)).map(|p| p.mesh.volume() * det(&p.rot).abs() * s.scale_xy * s.scale_xy * s.scale_z).sum();
     if res.height > 0.0 {
         vol / (PI * (s.build_diameter / 2.0).powi(2) * res.height)
     } else {
@@ -728,18 +784,15 @@ fn density(parts: &[NestPart], res: &NestResult, s: &Settings) -> f64 {
 /// Push the placed parts down (and sideways where that lets them drop further) on a grid four
 /// times finer, to win back what the coarse search raster leaves between parts.
 fn compact(parts: &[NestPart], res: &mut NestResult, s: &Settings, cancel: &AtomicBool) -> Option<()> {
-    let fv = (s.voxel_size / 4.0).max(0.2);
-    if fv >= s.voxel_size - 1e-9 || res.placed.is_empty() {
+    let fv = (s.voxel_size / 4.0).max(0.2).min(s.voxel_size);
+    if res.placed.is_empty() {
         return Some(());
     }
     let by_id: HashMap<usize, usize> = parts.iter().enumerate().map(|(n, p)| (p.id, n)).collect();
     let mut base = Grid::new(s, fv, res.height + s.top_gap + s.part_gap + 2.0);
-    let cell = |g: &Grid, c: V3| (((c.x + g.r) / g.v).round(), ((c.y + g.r) / g.v).round(), (c.z / g.v).round());
     for p in parts.iter().filter(|p| p.locked) {
-        let vx = voxelize(&p.mesh, p.rot, s, fv, fv * DIAG);
-        let (i, j, k) = cell(&base, p.pos + vx.origin);
-        if i >= 0.0 && j >= 0.0 && k >= 0.0 {
-            let (i, j, k) = (i as usize, j as usize, k as usize);
+        let vx = voxelize(&p.mesh, p.rot, s, fv, fv * 2.0 * DIAG);
+        if let Some((i, j, k)) = base.cell_at(p.pos + vx.origin) {
             if i + vx.dims.0 <= base.n && j + vx.dims.1 <= base.n && k + vx.dims.2 <= base.w * 64 {
                 base.place(&vx, i, j, k);
             }
@@ -758,7 +811,7 @@ fn compact(parts: &[NestPart], res: &mut NestResult, s: &Settings, cancel: &Atom
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        Some(Arc::new(voxelize(&parts[by_id[&pl.id]].mesh, pl.rot, s, fv, fv * DIAG)))
+        Some(Arc::new(voxelize(&parts[by_id[&pl.id]].mesh, pl.rot, s, fv, fv * 2.0 * DIAG)))
     });
     if cancel.load(Ordering::Relaxed) {
         return None;
@@ -770,12 +823,9 @@ fn compact(parts: &[NestPart], res: &mut NestResult, s: &Settings, cancel: &Atom
     let mut g = base.clone();
     for pl in &res.placed {
         let vx = fine[&rot_key(parts[by_id[&pl.id]].def, &pl.rot)].clone();
-        let (i, j, k) = cell(&g, pl.pos + vx.origin);
-        let ok = i >= 0.0 && j >= 0.0 && k >= 0.0 && {
-            let (i, j, k) = (i as usize, j as usize, k as usize);
-            i + vx.dims.0 <= g.n && j + vx.dims.1 <= g.n && k + vx.dims.2 <= g.w * 64
-        };
-        let at = if ok { (i as usize, j as usize, k as usize) } else { (0, 0, 0) };
+        let cell = g.cell_at(pl.pos + vx.origin).filter(|&(i, j, k)| i + vx.dims.0 <= g.n && j + vx.dims.1 <= g.n && k + vx.dims.2 <= g.w * 64);
+        let ok = cell.is_some();
+        let at = cell.unwrap_or((0, 0, 0));
         if ok {
             g.place(&vx, at.0, at.1, at.2);
         }
@@ -794,11 +844,36 @@ fn compact(parts: &[NestPart], res: &mut NestResult, s: &Settings, cancel: &Atom
             let (vx, (gi, gj, gk)) = items[n].clone();
             let region = (gi, (gi + vx.dims.0).min(g.n), gj, (gj + vx.dims.1).min(g.n));
             g.rebuild(&base, &items, n, region);
-            // A part that already sits closer than the (stricter) fine gap stays where it is.
-            if g.overlaps(&vx, gi, gj, gk) {
-                g.place(&vx, gi, gj, gk);
-                continue;
-            }
+            // A part closer than the exact gap (possible after the coarse search) moves to the
+            // nearest free spot, up first; if there is none it stays where it is.
+            let (gi, gj, gk) = if g.overlaps(&vx, gi, gj, gk) {
+                let mut cands: Vec<(usize, isize, isize, isize)> = Vec::new();
+                for dz in 0..=8isize {
+                    for dx in -8..=8isize {
+                        for dy in -8..=8isize {
+                            cands.push(((dz * dz * 4 + dx * dx + dy * dy) as usize, dx, dy, dz));
+                        }
+                    }
+                }
+                cands.sort();
+                let free = cands.iter().find_map(|&(_, dx, dy, dz)| {
+                    let (i, j, k) = (gi as isize + dx, gj as isize + dy, gk as isize + dz);
+                    (i >= 0 && j >= 0 && !g.overlaps(&vx, i as usize, j as usize, k as usize)).then_some((i as usize, j as usize, k as usize))
+                });
+                match free {
+                    Some(f) => {
+                        items[n].1 = f;
+                        moved[n] = true;
+                        f
+                    }
+                    None => {
+                        g.place(&vx, gi, gj, gk);
+                        continue;
+                    }
+                }
+            } else {
+                (gi, gj, gk)
+            };
             let drop = |g: &Grid, (i, j, k): (usize, usize, usize)| {
                 let mut k = k;
                 while k > 0 && !g.overlaps(&vx, i, j, k - 1) {
@@ -838,12 +913,12 @@ fn compact(parts: &[NestPart], res: &mut NestResult, s: &Settings, cancel: &Atom
             break;
         }
     }
-    let mut top = parts.iter().filter(|p| p.locked).map(|p| p.pos.z + p.mesh.transformed(&p.rot, V3::default()).bounds().1.z).fold(0.0, f64::max);
+    let mut top = parts.iter().filter(|p| p.locked).map(|p| p.pos.z + placed_shape(&p.mesh, &p.rot, s).bounds().1.z).fold(0.0, f64::max);
     res.sum_top = 0.0;
     for (n, pl) in res.placed.iter_mut().enumerate() {
         let (vx, (i, j, k)) = &items[n];
         if moved[n] {
-            pl.pos = v3(-g.r + *i as f64 * fv, -g.r + *j as f64 * fv, *k as f64 * fv) - vx.origin;
+            pl.pos = g.corner(*i, *j, *k) - vx.origin;
         }
         let t = pl.pos.z + vx.top + vx.origin.z;
         top = top.max(t);
@@ -1106,8 +1181,9 @@ mod tests {
         let parts: Vec<NestPart> =
             (0..6).map(|i| NestPart { id: i, def: 0, mesh: cube.clone(), rot: M3::IDENTITY, pos: V3::default(), locked: false }).collect();
         let mut s = Settings::default();
-        // Enough for the first pass in a debug build too (the time limit cuts it off otherwise).
-        s.nest_time_limit = 2.0;
+        // Enough for the first pass in a debug build too (the time limit cuts it off otherwise);
+        // the search stops early because one layer on the floor cannot be beaten.
+        s.nest_time_limit = 30.0;
         s.nest_angle_step = 90.0;
         let cancel = AtomicBool::new(false);
         let r = nest(&parts, &s, &cancel, &mut |_, _| {}).unwrap();
@@ -1135,6 +1211,29 @@ mod tests {
     }
 }
 #[cfg(test)]
+mod scaled {
+    use super::*;
+
+    /// The shrink compensation grows parts in place (after rotation, from the bottom up), as the
+    /// slicer and the check do. Rotated L shapes must still keep the part gap afterwards.
+    #[test]
+    fn grown_parts_keep_the_gap() {
+        let bar = |x: f64, y: f64, z: f64, at: V3| crate::geom::cube(1.0).centered().transformed(&M3([[x, 0.0, 0.0], [0.0, y, 0.0], [0.0, 0.0, z]]), at);
+        let mut tris = bar(40.0, 8.0, 30.0, v3(0.0, -10.0, 0.0)).tris;
+        tris.extend(bar(8.0, 28.0, 30.0, v3(-16.0, 8.0, 0.0)).tris);
+        let l = Arc::new(Mesh { tris });
+        let parts: Vec<NestPart> = (0..5).map(|i| NestPart { id: i, def: 0, mesh: l.clone(), rot: M3::IDENTITY, pos: V3::default(), locked: false }).collect();
+        let s = Settings { nest_time_limit: 30.0, ..Default::default() };
+        let cancel = AtomicBool::new(false);
+        let r = nest(&parts, &s, &cancel, &mut |_, _| {}).unwrap();
+        assert!(r.unplaced.is_empty());
+        let meshes: Vec<(usize, Mesh)> = r.placed.iter().map(|p| (p.id, crate::slice::scale_part(&l.transformed(&p.rot, p.pos), &s))).collect();
+        let issues = check(&meshes, &s, &cancel).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+}
+
+#[cfg(test)]
 mod bench {
     //! Packing benchmark: `cargo test --release bench_nest -- --ignored --nocapture` (GAP=… part gap, VOX=… voxel size).
     use super::*;
@@ -1160,7 +1259,7 @@ mod bench {
         let r = nest(parts, &s, &cancel, &mut |_, _| {}).unwrap();
         let el = st.elapsed().as_secs_f64();
         let by: HashMap<usize, &NestPart> = parts.iter().map(|p| (p.id, p)).collect();
-        let meshes: Vec<(usize, Mesh)> = r.placed.iter().map(|p| (p.id, by[&p.id].mesh.transformed(&p.rot, p.pos))).collect();
+        let meshes: Vec<(usize, Mesh)> = r.placed.iter().map(|p| (p.id, crate::slice::scale_part(&by[&p.id].mesh.transformed(&p.rot, p.pos), &s))).collect();
         let issues = check(&meshes, &s, &cancel).unwrap();
         println!("{name}: placed {} unplaced {} height {:.1} density {:.3} tries {} time {el:.1}s issues {}", r.placed.len(), r.unplaced.len(), r.height, r.density, r.tries, issues.len());
     }
