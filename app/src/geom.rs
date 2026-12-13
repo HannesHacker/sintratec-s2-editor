@@ -174,6 +174,90 @@ impl Mesh {
     }
 }
 
+/// Precomputed shape facts of a mesh, built once per loaded part: its distinct corner points
+/// (for fast bounds), the edges with their two triangles (for the selection outline) and how
+/// many edges are open or shared by more than two triangles (mesh not watertight).
+#[derive(Clone, Debug, Default)]
+pub struct Topo {
+    pub verts: Vec<V3>,
+    /// (triangle a, triangle b or u32::MAX for an open edge, end points)
+    pub edges: Vec<(u32, u32, V3, V3)>,
+    pub open_edges: usize,
+}
+
+impl Topo {
+    pub fn new(mesh: &Mesh) -> Topo {
+        use std::collections::HashMap;
+        type Key = (i64, i64, i64);
+        let key = |p: V3| ((p.x * 1e4).round() as i64, (p.y * 1e4).round() as i64, (p.z * 1e4).round() as i64);
+        let mut ids: HashMap<Key, u32> = HashMap::with_capacity(mesh.tris.len() / 2 + 8);
+        let mut verts = Vec::new();
+        let mut edge_map: HashMap<(u32, u32), (u32, u32, u32)> = HashMap::with_capacity(mesh.tris.len() * 3 / 2 + 8);
+        for (ti, t) in mesh.tris.iter().enumerate() {
+            let v = t.map(|p| {
+                *ids.entry(key(p)).or_insert_with(|| {
+                    verts.push(p);
+                    (verts.len() - 1) as u32
+                })
+            });
+            if v[0] == v[1] || v[1] == v[2] || v[0] == v[2] {
+                continue; // degenerate triangle
+            }
+            for k in 0..3 {
+                let (a, b) = (v[k], v[(k + 1) % 3]);
+                let e = edge_map.entry((a.min(b), a.max(b))).or_insert((ti as u32, u32::MAX, 0));
+                if e.2 == 1 {
+                    e.1 = ti as u32;
+                }
+                e.2 += 1;
+            }
+        }
+        let mut edges = Vec::with_capacity(edge_map.len());
+        let mut open_edges = 0;
+        for ((a, b), (t0, t1, n)) in edge_map {
+            if n != 2 {
+                open_edges += 1;
+            }
+            if n <= 2 {
+                edges.push((t0, if n == 2 { t1 } else { u32::MAX }, verts[a as usize], verts[b as usize]));
+            }
+        }
+        Topo { verts, edges, open_edges }
+    }
+
+    /// Bounds of the corner points after `m`.
+    pub fn bounds(&self, m: &M3) -> (V3, V3) {
+        let mut lo = v3(f64::MAX, f64::MAX, f64::MAX);
+        let mut hi = v3(f64::MIN, f64::MIN, f64::MIN);
+        for p in &self.verts {
+            let w = m.apply(*p);
+            lo = lo.min(w);
+            hi = hi.max(w);
+        }
+        if self.verts.is_empty() { (V3::default(), V3::default()) } else { (lo, hi) }
+    }
+}
+
+/// Distance along the ray to the box, None when it misses.
+pub fn ray_box(o: V3, d: V3, lo: V3, hi: V3) -> Option<f64> {
+    let (mut t0, mut t1) = (0.0f64, f64::MAX);
+    for (o, d, lo, hi) in [(o.x, d.x, lo.x, hi.x), (o.y, d.y, lo.y, hi.y), (o.z, d.z, lo.z, hi.z)] {
+        if d.abs() < 1e-15 {
+            if o < lo || o > hi {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((lo - o) / d, (hi - o) / d);
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+        if t0 > t1 {
+            return None;
+        }
+    }
+    Some(t0)
+}
+
 pub fn load_mesh(path: &Path) -> Result<Mesh, String> {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let mesh = match ext.as_str() {
@@ -361,6 +445,22 @@ pub fn ray_tri(o: V3, d: V3, t: &Tri) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn topo_counts_open_edges() {
+        let c = cube(10.0);
+        let t = Topo::new(&c);
+        assert_eq!(t.verts.len(), 8);
+        assert_eq!(t.open_edges, 0);
+        assert_eq!(t.edges.len(), 18);
+        let open = Mesh { tris: c.tris[1..].to_vec() };
+        assert_eq!(Topo::new(&open).open_edges, 3);
+        let (lo, hi) = t.bounds(&M3::rot_z(0.3));
+        let (lo2, hi2) = c.transformed(&M3::rot_z(0.3), V3::default()).bounds();
+        assert!((lo - lo2).len() < 1e-9 && (hi - hi2).len() < 1e-9);
+        assert!(ray_box(v3(5.0, 5.0, -20.0), v3(0.0, 0.0, 1.0), lo, hi).is_some());
+        assert!(ray_box(v3(50.0, 5.0, -20.0), v3(0.0, 0.0, 1.0), lo, hi).is_none());
+    }
 
     pub fn cube(s: f64) -> Mesh {
         let p = |x: f64, y: f64, z: f64| v3(x * s, y * s, z * s);
