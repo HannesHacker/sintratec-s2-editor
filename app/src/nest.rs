@@ -5,9 +5,9 @@ use crate::geom::{tri_normal, v3, Mesh, Tri, M3, V3};
 use crate::settings::{NestRotation, Settings};
 use std::collections::HashMap;
 use std::f64::consts::PI;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[derive(Clone)]
 pub struct NestPart {
@@ -33,6 +33,10 @@ pub struct NestResult {
     pub height: f64,
     pub density: f64,
     pub tries: usize,
+    /// Sum of the part tops: tie-breaker between results of the same height (lower = more compact).
+    sum_top: f64,
+    /// Orientation variant chosen per part index (for the next search step).
+    variant: Vec<Option<u16>>,
 }
 
 /// A part as columns of voxel bits along Z (already thickened by half the part gap).
@@ -45,6 +49,10 @@ struct Vox {
     top: f64, // rotated mesh max z − origin.z
 }
 
+/// A part on the fine grid: its voxels and cell.
+type Placed = (Arc<Vox>, (usize, usize, usize));
+
+#[derive(Clone)]
 struct Grid {
     v: f64,
     r: f64,
@@ -55,11 +63,11 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(s: &Settings) -> Grid {
-        let v = s.voxel_size.max(0.1);
+    /// Empty volume with voxel size `v`, up to `height` (cells above are blocked).
+    fn new(s: &Settings, v: f64, height: f64) -> Grid {
         let r = s.build_diameter / 2.0;
         let n = (s.build_diameter / v).ceil() as usize;
-        let nz = (s.build_height / v).ceil() as usize;
+        let nz = (height.min(s.build_height) / v).ceil().max(1.0) as usize;
         let w = nz.div_ceil(64);
         let mut g = Grid { v, r, n, nz, w, bits: vec![0; n * n * w] };
         let half = s.part_gap / 2.0;
@@ -68,7 +76,8 @@ impl Grid {
         for i in 0..n {
             for j in 0..n {
                 let (x, y) = (-r + (i as f64 + 0.5) * v, -r + (j as f64 + 0.5) * v);
-                let outside = (x * x + y * y).sqrt() > rmax;
+                // − half a voxel diagonal: cells are tested at their centre
+                let outside = (x * x + y * y).sqrt() > rmax - v * 0.71;
                 let in_keepout = s.keepout_enabled && s.keepout_diameter > 0.0
                     // + half a voxel diagonal: cells are tested at their centre
                     && ((x - s.keepout_x).powi(2) + (y - s.keepout_y).powi(2)).sqrt() < s.keepout_diameter / 2.0 + half + v * 0.71;
@@ -99,6 +108,38 @@ impl Grid {
             return true;
         }
         p.cols.iter().any(|(ci, cj, bits)| shifted_and(self.col(gi + ci, gj + cj), bits, gk))
+    }
+    /// How many of the four XY neighbour positions `d` cells away are blocked (by parts or the wall).
+    fn contact(&self, p: &Vox, gi: usize, gj: usize, gk: usize, d: usize) -> i32 {
+        let blocked = |i: Option<usize>, j: Option<usize>| match (i, j) {
+            (Some(i), Some(j)) => self.overlaps(p, i, j, gk),
+            _ => true,
+        };
+        blocked(gi.checked_sub(d), Some(gj)) as i32
+            + blocked(Some(gi + d), Some(gj)) as i32
+            + blocked(Some(gi), gj.checked_sub(d)) as i32
+            + blocked(Some(gi), Some(gj + d)) as i32
+    }
+    /// Copy the columns [i0,i1)×[j0,j1) from `base` and add every placed part except `skip`.
+    fn rebuild(&mut self, base: &Grid, items: &[Placed], skip: usize, (i0, i1, j0, j1): (usize, usize, usize, usize)) {
+        for i in i0..i1 {
+            for j in j0..j1 {
+                let o = (i * self.n + j) * self.w;
+                self.bits[o..o + self.w].copy_from_slice(&base.bits[o..o + self.w]);
+            }
+        }
+        for (n, (vx, (gi, gj, gk))) in items.iter().enumerate() {
+            if n == skip || gi + vx.dims.0 <= i0 || *gi >= i1 || gj + vx.dims.1 <= j0 || *gj >= j1 {
+                continue;
+            }
+            for (ci, cj, bits) in &vx.cols {
+                let (i, j) = (gi + ci, gj + cj);
+                if i >= i0 && i < i1 && j >= j0 && j < j1 {
+                    let o = (i * self.n + j) * self.w;
+                    or_shifted(&mut self.bits[o..o + self.w], bits, *gk);
+                }
+            }
+        }
     }
     fn place(&mut self, p: &Vox, gi: usize, gj: usize, gk: usize) {
         for (ci, cj, bits) in &p.cols {
@@ -138,12 +179,16 @@ fn or_shifted(world: &mut [u64], bits: &[u64], shift: usize) {
     }
 }
 
-fn voxelize(mesh: &Mesh, rot: M3, s: &Settings) -> Vox {
-    let v = s.voxel_size.max(0.1);
+/// Half a voxel's space diagonal (in voxels): cells only count as part when their centre is
+/// inside, so the part can reach this far beyond them. Added to the thickening, the part gap holds.
+const DIAG: f64 = 0.87;
+
+/// Voxelize the rotated mesh at voxel size `v`, thickened by half the part gap plus `extra` mm.
+fn voxelize(mesh: &Mesh, rot: M3, s: &Settings, v: f64, extra: f64) -> Vox {
     let tris: Vec<Tri> = mesh.tris.iter().map(|t| t.map(|p| rot.apply(p))).collect();
     let m = Mesh { tris };
     let (lo, hi) = m.bounds();
-    let rv = s.part_gap / 2.0 / v;
+    let rv = (s.part_gap / 2.0 + extra) / v;
     let pad = rv.ceil() as usize + 1;
     let origin = lo - v3(pad as f64, pad as f64, pad as f64) * v;
     let dims = (
@@ -287,10 +332,80 @@ fn rot_key(def: usize, m: &M3) -> (usize, [i64; 9]) {
     (def, k)
 }
 
-/// Greedy "largest volume first, lowest Z, then closest to the centre" with several Z angles,
-/// improved by random restarts until the time limit. None when cancelled.
+fn threads() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 32)
+}
+
+/// `items.iter().map(f)` on all CPU cores, results in input order.
+fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let n = threads().min(items.len());
+    if n <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let out: Mutex<Vec<Option<R>>> = Mutex::new((0..items.len()).map(|_| None).collect());
+    std::thread::scope(|sc| {
+        for _ in 0..n {
+            sc.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= items.len() {
+                    break;
+                }
+                let r = f(&items[i]);
+                out.lock().unwrap()[i] = Some(r);
+            });
+        }
+    });
+    out.into_inner().unwrap().into_iter().map(|r| r.unwrap()).collect()
+}
+
+/// Order and orientation choices of one nesting attempt.
+#[derive(Clone)]
+struct Plan {
+    order: Vec<usize>,
+    /// Per part index: only try this orientation variant (None = all).
+    force: Vec<Option<u16>>,
+}
+
+type Score = (usize, i64, i64);
+
+fn score(r: &NestResult) -> Score {
+    (r.unplaced.len(), (r.height * 100.0).round() as i64, (r.sum_top * 10.0).round() as i64)
+}
+
+/// A few random changes: swap or move parts in the order, force or free an orientation.
+fn mutate(rng: &mut Rng, plan: &mut Plan, nvar: &[usize]) {
+    let len = plan.order.len();
+    for _ in 0..1 + rng.below(3) {
+        match rng.below(5) {
+            0 | 1 => {
+                let (i, j) = (rng.below(len), rng.below(len));
+                plan.order.swap(i, j);
+            }
+            2 => {
+                let p = plan.order.remove(rng.below(len));
+                plan.order.insert(rng.below(len), p);
+            }
+            3 => {
+                let p = plan.order[rng.below(len)];
+                if nvar[p] > 1 {
+                    plan.force[p] = Some(rng.below(nvar[p]) as u16);
+                }
+            }
+            _ => {
+                let p = plan.order[rng.below(len)];
+                plan.force[p] = None;
+            }
+        }
+    }
+}
+
+/// Greedy placement (largest first, lowest top, then most contact with neighbours and wall) with
+/// all Z angles, improved by a parallel local search over order and orientations until the time
+/// limit, then compacted on a finer grid. None when cancelled.
 pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mut dyn FnMut(f32, String)) -> Option<NestResult> {
     let start = Instant::now();
+    let v = s.voxel_size.max(0.1);
     let steps = ((360.0 / s.nest_angle_step.max(1.0)).round() as usize).max(1);
     let angles: Vec<f64> = (0..steps).map(|i| i as f64 * 2.0 * PI / steps as f64).collect();
     let bases = |r: M3| -> Vec<M3> {
@@ -309,29 +424,54 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
             .collect(),
         }
     };
-    // Voxel variants per (part shape, orientation), shared by copies.
-    let mut cache: HashMap<(usize, [i64; 9]), Arc<Vec<Vox>>> = HashMap::new();
+    // Voxel variants per (part shape, orientation), shared by copies, built on all cores.
     let movable: Vec<usize> = (0..parts.len()).filter(|&i| !parts[i].locked).collect();
-    for (n, &i) in movable.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            return None;
+    let mut keys: Vec<((usize, [i64; 9]), usize)> = Vec::new();
+    for &i in &movable {
+        let k = rot_key(parts[i].def, &parts[i].rot);
+        if !keys.iter().any(|(x, _)| *x == k) {
+            keys.push((k, i));
         }
-        progress(0.3 * n as f32 / movable.len().max(1) as f32, format!("Voxelisieren {}/{}", n + 1, movable.len()));
-        let p = &parts[i];
-        let key = rot_key(p.def, &p.rot);
-        cache.entry(key).or_insert_with(|| {
-            let mut vs = Vec::new();
-            for b in bases(p.rot) {
-                for a in &angles {
-                    vs.push(voxelize(&p.mesh, M3::rot_z(*a).mul(&b), s));
-                }
-            }
-            Arc::new(vs)
-        });
     }
-    let mut base_grid = Grid::new(s);
+    let mut jobs: Vec<(usize, M3)> = Vec::new();
+    for &(_, i) in &keys {
+        for b in bases(parts[i].rot) {
+            for a in &angles {
+                jobs.push((i, M3::rot_z(*a).mul(&b)));
+            }
+        }
+    }
+    let done = AtomicUsize::new(0);
+    let voxels: Vec<Option<Vox>> = std::thread::scope(|sc| {
+        let h = sc.spawn(|| {
+            par_map(&jobs, |&(i, r)| {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let vx = voxelize(&parts[i].mesh, r, s, v, v * DIAG);
+                done.fetch_add(1, Ordering::Relaxed);
+                Some(vx)
+            })
+        });
+        while !h.is_finished() {
+            let d = done.load(Ordering::Relaxed);
+            progress(0.3 * d as f32 / jobs.len().max(1) as f32, format!("Voxelisieren {d}/{}", jobs.len()));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        h.join().unwrap()
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let per_key = jobs.len() / keys.len().max(1);
+    let mut voxels = voxels.into_iter().map(|x| x.unwrap());
+    let mut cache: HashMap<(usize, [i64; 9]), Arc<Vec<Vox>>> = HashMap::new();
+    for (k, _) in &keys {
+        cache.insert(*k, Arc::new(distinct(voxels.by_ref().take(per_key).collect())));
+    }
+    let mut base_grid = Grid::new(s, v, s.build_height);
     for p in parts.iter().filter(|p| p.locked) {
-        let vx = voxelize(&p.mesh, p.rot, s);
+        let vx = voxelize(&p.mesh, p.rot, s, v, v * DIAG);
         let c = p.pos + vx.origin;
         let gi = ((c.x + base_grid.r) / base_grid.v).round().max(0.0) as usize;
         let gj = ((c.y + base_grid.r) / base_grid.v).round().max(0.0) as usize;
@@ -340,124 +480,377 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
             base_grid.place(&vx, gi, gj, gk);
         }
     }
+    let nvar: Vec<usize> = (0..parts.len()).map(|i| if parts[i].locked { 0 } else { cache[&rot_key(parts[i].def, &parts[i].rot)].len() }).collect();
 
-    let mut order = movable.clone();
-    order.sort_by(|&a, &b| parts[b].mesh.volume().total_cmp(&parts[a].mesh.volume()));
-    let mut rng = Rng(0x9E3779B97F4A7C15);
-    let mut best: Option<NestResult> = None;
-    let mut tries = 0;
-    let limit = s.nest_time_limit.max(0.5);
-    loop {
-        let attempt = run_once(parts, &order, &cache, &base_grid, s, cancel, (start, limit), &mut |f| {
-            if tries == 0 {
-                progress(0.3 + 0.4 * f, "Erste Platzierung".into());
+    // Start orders: by volume, by height, by footprint (largest first).
+    let size = |i: usize| {
+        let (lo, hi) = parts[i].mesh.transformed(&parts[i].rot, V3::default()).bounds();
+        hi - lo
+    };
+    let mut orders: Vec<Vec<usize>> = Vec::new();
+    let mut by = |key: &dyn Fn(usize) -> f64| {
+        let mut o = movable.clone();
+        o.sort_by(|&a, &b| key(b).total_cmp(&key(a)));
+        if !orders.contains(&o) {
+            orders.push(o);
+        }
+    };
+    by(&|i| parts[i].mesh.volume());
+    by(&|i| size(i).z);
+    by(&|i| size(i).x * size(i).y);
+    let deadline = start + Duration::from_secs_f64(s.nest_time_limit.max(0.5));
+    let none: Vec<Option<u16>> = vec![None; parts.len()];
+    let first_plan = Plan { order: orders[0].clone(), force: none.clone() };
+    // The first pass uses all cores per part, so even a full volume is placed quickly.
+    let first = run_once(parts, &first_plan, &cache, &base_grid, s, cancel, deadline, true, &mut |f| {
+        progress(0.3 + 0.4 * f, "Erste Platzierung".into());
+    })?;
+    // From here on every part keeps its orientation unless a search step changes it, so a step
+    // only searches positions (all orientations again only for parts set free).
+    let first_plan = Plan { force: first.variant.clone(), ..first_plan };
+    let best = Mutex::new((score(&first), first_plan, first));
+    let tries = AtomicUsize::new(1);
+    if movable.len() >= 2 && Instant::now() < deadline {
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|sc| {
+            for w in 0..threads() {
+                let (best, tries, stop, orders, nvar, cache, base_grid, none) = (&best, &tries, &stop, &orders, &nvar, &cache, &base_grid, &none);
+                sc.spawn(move || {
+                    let halt = || stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) || Instant::now() >= deadline;
+                    let mut rng = Rng(0x9E3779B97F4A7C15 ^ ((w as u64 + 1).wrapping_mul(0xD1B54A32D192ED03)));
+                    let mut cur = {
+                        let b = best.lock().unwrap();
+                        (b.0, b.1.clone())
+                    };
+                    // Workers 0.. first try the other start orders.
+                    if let Some(o) = orders.get(w + 1) {
+                        let plan = Plan { order: o.clone(), force: none.clone() };
+                        let Some(r) = run_once(parts, &plan, cache, base_grid, s, cancel, deadline, false, &mut |_| {}) else { return };
+                        tries.fetch_add(1, Ordering::Relaxed);
+                        let sc = score(&r);
+                        let plan = Plan { force: r.variant.clone(), ..plan };
+                        let mut b = best.lock().unwrap();
+                        if sc < b.0 {
+                            *b = (sc, plan.clone(), r);
+                            cur = (sc, plan);
+                        }
+                    }
+                    while !halt() {
+                        let mut plan = cur.1.clone();
+                        mutate(&mut rng, &mut plan, nvar);
+                        let Some(r) = run_once(parts, &plan, cache, base_grid, s, cancel, deadline, false, &mut |_| {}) else { return };
+                        if halt() {
+                            return; // possibly cut short by the time limit
+                        }
+                        tries.fetch_add(1, Ordering::Relaxed);
+                        let sc = score(&r);
+                        let plan = Plan { force: r.variant.clone(), ..plan };
+                        // Accept equal results too, so the search can wander across plateaus.
+                        if sc <= cur.0 {
+                            cur = (sc, plan.clone());
+                        }
+                        let mut b = best.lock().unwrap();
+                        if sc < b.0 {
+                            *b = (sc, plan, r);
+                        } else if b.0 < cur.0 && rng.below(4) == 0 {
+                            cur = (b.0, b.1.clone());
+                        }
+                    }
+                });
             }
-        })?;
-        tries += 1;
-        let better = match &best {
-            None => true,
-            Some(b) => {
-                (attempt.unplaced.len(), attempt.height) < (b.unplaced.len(), b.height - 1e-6)
-                    || (attempt.unplaced.len() == b.unplaced.len() && (attempt.height - b.height).abs() < 1e-6 && attempt.density > b.density)
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                let el = start.elapsed().as_secs_f64();
+                let lim = s.nest_time_limit.max(0.5);
+                let h = best.lock().unwrap().2.height;
+                progress(0.7 + 0.25 * (el / lim).min(1.0) as f32, format!("Verbessern: Versuch {}, Bauhöhe {h:.1} mm", tries.load(Ordering::Relaxed)));
+                if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                    stop.store(true, Ordering::Relaxed);
+                    break;
+                }
             }
-        };
-        if better {
-            best = Some(attempt);
-        }
-        let el = start.elapsed().as_secs_f64();
-        let b = best.as_ref().unwrap();
-        progress(0.7 + 0.3 * (el / limit).min(1.0) as f32, format!("Verbessern: Versuch {tries}, Bauhöhe {:.1} mm", b.height));
-        if el >= limit || order.len() < 2 || cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        // Perturb the order of the best known sequence a little (simulated-annealing style moves).
-        let swaps = 1 + rng.below(3);
-        for _ in 0..swaps {
-            let i = rng.below(order.len());
-            let j = (i + 1 + rng.below(3)).min(order.len() - 1);
-            order.swap(i, j);
-        }
+        });
     }
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    best.map(|mut b| {
-        b.tries = tries;
-        b
-    })
+    let mut res = best.into_inner().unwrap().2;
+    res.tries = tries.load(Ordering::Relaxed);
+    progress(0.95, format!("Verdichten (Bauhöhe {:.1} mm)", res.height));
+    compact(parts, &mut res, s, cancel)?;
+    Some(res)
+}
+
+/// Drop orientations that give the same voxels (symmetric parts: a box has 72 orientations but
+/// only a handful of different shapes), lowest first so they set a tight bound for the others.
+fn distinct(mut vs: Vec<Vox>) -> Vec<Vox> {
+    use std::hash::{Hash, Hasher};
+    let mut seen: HashMap<u64, Vec<usize>> = HashMap::new();
+    let mut keep = vec![false; vs.len()];
+    for n in 0..vs.len() {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (vs[n].dims, &vs[n].cols).hash(&mut h);
+        let same = seen.entry(h.finish()).or_default();
+        if !same.iter().any(|&m| vs[m].dims == vs[n].dims && vs[m].cols == vs[n].cols) {
+            same.push(n);
+            keep[n] = true;
+        }
+    }
+    let mut n = 0;
+    vs.retain(|_| {
+        n += 1;
+        keep[n - 1]
+    });
+    vs.sort_by_key(|v| (v.dims.2, v.dims.0 * v.dims.1));
+    vs
+}
+
+/// Lowest spot for one variant: (top, −contact, distance² to the centre, gi, gj, gk), smaller is
+/// better. Only spots better than `limit` count.
+type Spot = (usize, i32, i64, usize, usize, usize);
+
+fn best_spot(g: &Grid, vx: &Vox, step: usize, mut limit: Option<Spot>, shared: Option<&AtomicUsize>) -> Option<Spot> {
+    if vx.dims.0 > g.n || vx.dims.1 > g.n || vx.dims.2 > g.nz {
+        return None;
+    }
+    let c = g.n as f64 / 2.0;
+    let mut best = None;
+    for gi in (0..=g.n - vx.dims.0).step_by(step) {
+        for gj in (0..=g.n - vx.dims.1).step_by(step) {
+            let (cx, cy) = (gi as f64 + vx.dims.0 as f64 / 2.0 - c, gj as f64 + vx.dims.1 as f64 / 2.0 - c);
+            let d2 = cx * cx + cy * cy;
+            if d2 > c * c {
+                continue;
+            }
+            // `shared`: best top found by the other threads (ties still count, so only above it stops).
+            let lim_top = limit.map(|b| b.0).unwrap_or(usize::MAX).min(shared.map_or(usize::MAX, |a| a.load(Ordering::Relaxed)));
+            if vx.dims.2 > lim_top {
+                return best;
+            }
+            for gk in 0..=g.nz - vx.dims.2 {
+                let top = gk + vx.dims.2;
+                if top > lim_top {
+                    break;
+                }
+                if !g.overlaps(vx, gi, gj, gk) {
+                    let spot = (top, -g.contact(vx, gi, gj, gk, step), (d2 * 4.0) as i64, gi, gj, gk);
+                    if limit.is_none_or(|b| spot < b) {
+                        limit = Some(spot);
+                        best = Some(spot);
+                        if let Some(a) = shared {
+                            a.fetch_min(top, Ordering::Relaxed);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    best
 }
 
 #[allow(clippy::too_many_arguments)]
 fn run_once(
     parts: &[NestPart],
-    order: &[usize],
+    plan: &Plan,
     cache: &HashMap<(usize, [i64; 9]), Arc<Vec<Vox>>>,
     base: &Grid,
     s: &Settings,
     cancel: &AtomicBool,
-    (start, limit): (Instant, f64),
+    deadline: Instant,
+    par: bool,
     progress: &mut dyn FnMut(f32),
 ) -> Option<NestResult> {
-    let mut g = Grid { v: base.v, r: base.r, n: base.n, nz: base.nz, w: base.w, bits: base.bits.clone() };
+    let mut g = base.clone();
     let step = s.nest_xy_step.max(1.0) as usize;
-    let mut res = NestResult::default();
+    let mut res = NestResult { variant: vec![None; parts.len()], ..Default::default() };
     let mut top_mm: f64 = parts.iter().filter(|p| p.locked).map(|p| p.pos.z + p.mesh.transformed(&p.rot, V3::default()).bounds().1.z).fold(0.0, f64::max);
-    for (n, &i) in order.iter().enumerate() {
+    for (n, &i) in plan.order.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        progress(n as f32 / order.len() as f32);
+        progress(n as f32 / plan.order.len() as f32);
         let p = &parts[i];
         // Hard time limit, also for the first pass (filling the volume can mean hundreds of copies).
-        if start.elapsed().as_secs_f64() > limit {
+        if Instant::now() > deadline {
             res.unplaced.push(p.id);
             continue;
         }
         let variants = &cache[&rot_key(p.def, &p.rot)];
-        // (top voxel, distance², variant, gi, gj, gk)
-        let mut best: Option<(usize, f64, usize, usize, usize, usize)> = None;
-        for (vi, vx) in variants.iter().enumerate() {
-            if vx.dims.0 > g.n || vx.dims.1 > g.n || vx.dims.2 > g.nz {
-                continue;
-            }
-            let c = g.n as f64 / 2.0;
-            for gi in (0..=g.n - vx.dims.0).step_by(step) {
-                for gj in (0..=g.n - vx.dims.1).step_by(step) {
-                    let (cx, cy) = (gi as f64 + vx.dims.0 as f64 / 2.0 - c, gj as f64 + vx.dims.1 as f64 / 2.0 - c);
-                    let d2 = cx * cx + cy * cy;
-                    if d2 > c * c {
-                        continue;
-                    }
-                    let limit = best.map(|b| b.0).unwrap_or(usize::MAX);
-                    for gk in 0..=g.nz - vx.dims.2 {
-                        let top = gk + vx.dims.2;
-                        if top > limit || (top == limit && d2 >= best.unwrap().1) {
-                            break;
-                        }
-                        if !g.overlaps(vx, gi, gj, gk) {
-                            best = Some((top, d2, vi, gi, gj, gk));
-                            break;
-                        }
+        let search = |pick: &[usize]| -> Option<(Spot, usize)> {
+            if par && pick.len() > 1 {
+                let top = AtomicUsize::new(usize::MAX);
+                par_map(pick, |&vi| best_spot(&g, &variants[vi], step, None, Some(&top)).map(|sp| (sp, vi))).into_iter().flatten().min()
+            } else {
+                let mut b: Option<(Spot, usize)> = None;
+                for &vi in pick {
+                    if let Some(sp) = best_spot(&g, &variants[vi], step, b.map(|x| x.0), None) {
+                        b = Some((sp, vi));
                     }
                 }
+                b
             }
-        }
+        };
+        let all: Vec<usize> = (0..variants.len()).collect();
+        let best = match plan.force[i] {
+            Some(f) if (f as usize) < variants.len() => search(&[f as usize]).or_else(|| search(&all)),
+            _ => search(&all),
+        };
         match best {
             None => res.unplaced.push(p.id),
-            Some((_, _, vi, gi, gj, gk)) => {
+            Some(((_, _, _, gi, gj, gk), vi)) => {
                 let vx = &variants[vi];
                 g.place(vx, gi, gj, gk);
                 let corner = v3(-g.r + gi as f64 * g.v, -g.r + gj as f64 * g.v, gk as f64 * g.v);
                 let pos = corner - vx.origin;
                 top_mm = top_mm.max(corner.z + vx.top);
+                res.sum_top += corner.z + vx.top;
                 res.placed.push(Placement { id: p.id, rot: vx.rot, pos });
+                res.variant[i] = Some(vi as u16);
             }
         }
     }
-    let vol: f64 = parts.iter().filter(|p| p.locked || res.placed.iter().any(|q| q.id == p.id)).map(|p| p.mesh.volume() * det(&p.rot).abs()).sum();
     res.height = top_mm;
-    res.density = if top_mm > 0.0 { vol / (PI * (s.build_diameter / 2.0).powi(2) * top_mm) } else { 0.0 };
+    res.density = density(parts, &res, s);
     Some(res)
+}
+
+fn density(parts: &[NestPart], res: &NestResult, s: &Settings) -> f64 {
+    let vol: f64 = parts.iter().filter(|p| p.locked || res.placed.iter().any(|q| q.id == p.id)).map(|p| p.mesh.volume() * det(&p.rot).abs()).sum();
+    if res.height > 0.0 {
+        vol / (PI * (s.build_diameter / 2.0).powi(2) * res.height)
+    } else {
+        0.0
+    }
+}
+
+/// Push the placed parts down (and sideways where that lets them drop further) on a grid four
+/// times finer, to win back what the coarse search raster leaves between parts.
+fn compact(parts: &[NestPart], res: &mut NestResult, s: &Settings, cancel: &AtomicBool) -> Option<()> {
+    let fv = (s.voxel_size / 4.0).max(0.2);
+    if fv >= s.voxel_size - 1e-9 || res.placed.is_empty() {
+        return Some(());
+    }
+    let by_id: HashMap<usize, usize> = parts.iter().enumerate().map(|(n, p)| (p.id, n)).collect();
+    let mut base = Grid::new(s, fv, res.height + s.top_gap + s.part_gap + 2.0);
+    let cell = |g: &Grid, c: V3| (((c.x + g.r) / g.v).round(), ((c.y + g.r) / g.v).round(), (c.z / g.v).round());
+    for p in parts.iter().filter(|p| p.locked) {
+        let vx = voxelize(&p.mesh, p.rot, s, fv, fv * DIAG);
+        let (i, j, k) = cell(&base, p.pos + vx.origin);
+        if i >= 0.0 && j >= 0.0 && k >= 0.0 {
+            let (i, j, k) = (i as usize, j as usize, k as usize);
+            if i + vx.dims.0 <= base.n && j + vx.dims.1 <= base.n && k + vx.dims.2 <= base.w * 64 {
+                base.place(&vx, i, j, k);
+            }
+        }
+    }
+    // Fine voxels per (shape, final orientation).
+    let mut keys: Vec<((usize, [i64; 9]), usize)> = Vec::new();
+    for (n, pl) in res.placed.iter().enumerate() {
+        let k = rot_key(parts[by_id[&pl.id]].def, &pl.rot);
+        if !keys.iter().any(|(x, _)| *x == k) {
+            keys.push((k, n));
+        }
+    }
+    let vox = par_map(&keys, |&(_, n)| {
+        let pl = &res.placed[n];
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        Some(Arc::new(voxelize(&parts[by_id[&pl.id]].mesh, pl.rot, s, fv, fv * DIAG)))
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let fine: HashMap<(usize, [i64; 9]), Arc<Vox>> = keys.iter().zip(vox).map(|((k, _), v)| (*k, v.unwrap())).collect();
+    // (voxels, cell) per placed part; None = cannot be represented on the fine grid, stays put.
+    let mut items: Vec<Placed> = Vec::new();
+    let mut movable: Vec<bool> = Vec::new();
+    let mut g = base.clone();
+    for pl in &res.placed {
+        let vx = fine[&rot_key(parts[by_id[&pl.id]].def, &pl.rot)].clone();
+        let (i, j, k) = cell(&g, pl.pos + vx.origin);
+        let ok = i >= 0.0 && j >= 0.0 && k >= 0.0 && {
+            let (i, j, k) = (i as usize, j as usize, k as usize);
+            i + vx.dims.0 <= g.n && j + vx.dims.1 <= g.n && k + vx.dims.2 <= g.w * 64
+        };
+        let at = if ok { (i as usize, j as usize, k as usize) } else { (0, 0, 0) };
+        if ok {
+            g.place(&vx, at.0, at.1, at.2);
+        }
+        movable.push(ok);
+        items.push((vx, at));
+    }
+    let mut moved = vec![false; items.len()];
+    for _pass in 0..3 {
+        let mut order: Vec<usize> = (0..items.len()).filter(|&n| movable[n]).collect();
+        order.sort_by_key(|&n| items[n].1 .2);
+        let mut any = false;
+        for n in order {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let (vx, (gi, gj, gk)) = items[n].clone();
+            let region = (gi, (gi + vx.dims.0).min(g.n), gj, (gj + vx.dims.1).min(g.n));
+            g.rebuild(&base, &items, n, region);
+            // A part that already sits closer than the (stricter) fine gap stays where it is.
+            if g.overlaps(&vx, gi, gj, gk) {
+                g.place(&vx, gi, gj, gk);
+                continue;
+            }
+            let drop = |g: &Grid, (i, j, k): (usize, usize, usize)| {
+                let mut k = k;
+                while k > 0 && !g.overlaps(&vx, i, j, k - 1) {
+                    k -= 1;
+                }
+                k
+            };
+            let mut at = (gi, gj, drop(&g, (gi, gj, gk)));
+            for _ in 0..12 {
+                let mut better = None;
+                'dirs: for (di, dj) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                    for d in [8isize, 4, 2, 1] {
+                        let (i, j) = (at.0 as isize + di * d, at.1 as isize + dj * d);
+                        if i < 0 || j < 0 || g.overlaps(&vx, i as usize, j as usize, at.2) {
+                            continue;
+                        }
+                        let k = drop(&g, (i as usize, j as usize, at.2));
+                        if k < at.2 {
+                            better = Some((i as usize, j as usize, k));
+                            break 'dirs;
+                        }
+                    }
+                }
+                match better {
+                    Some(b) => at = b,
+                    None => break,
+                }
+            }
+            g.place(&vx, at.0, at.1, at.2);
+            if at != (gi, gj, gk) {
+                items[n].1 = at;
+                moved[n] = true;
+                any = true;
+            }
+        }
+        if !any {
+            break;
+        }
+    }
+    let mut top = parts.iter().filter(|p| p.locked).map(|p| p.pos.z + p.mesh.transformed(&p.rot, V3::default()).bounds().1.z).fold(0.0, f64::max);
+    res.sum_top = 0.0;
+    for (n, pl) in res.placed.iter_mut().enumerate() {
+        let (vx, (i, j, k)) = &items[n];
+        if moved[n] {
+            pl.pos = v3(-g.r + *i as f64 * fv, -g.r + *j as f64 * fv, *k as f64 * fv) - vx.origin;
+        }
+        let t = pl.pos.z + vx.top + vx.origin.z;
+        top = top.max(t);
+        res.sum_top += t;
+    }
+    res.height = top;
+    res.density = density(parts, res, s);
+    Some(())
 }
 
 pub fn det(m: &M3) -> f64 {
@@ -614,7 +1007,10 @@ fn dist2d_tri(p: (f64, f64), t: &Tri) -> f64 {
     let q: Vec<(f64, f64)> = t.iter().map(|v| (v.x, v.y)).collect();
     let cross = |a: (f64, f64), b: (f64, f64), c: (f64, f64)| (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
     let (d1, d2, d3) = (cross(q[0], q[1], p), cross(q[1], q[2], p), cross(q[2], q[0], p));
-    if (d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0) || (d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0) {
+    // A vertical face is a line from above: only the edge distances count (else every point on
+    // that line would be "under" it).
+    let flat = cross(q[0], q[1], q[2]).abs() > 1e-9;
+    if flat && ((d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0) || (d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0)) {
         return 0.0;
     }
     (0..3)
@@ -717,7 +1113,8 @@ mod tests {
         // Six 20 mm cubes fit on the floor of a 130 mm cylinder: one layer high.
         assert!(r.height < 3.0 + 20.0 + 2.0, "height {}", r.height);
         let meshes: Vec<(usize, Mesh)> = r.placed.iter().map(|p| (p.id, cube.transformed(&p.rot, p.pos))).collect();
-        let issues = check(&meshes, &s, &cancel).unwrap();
+        let mut s2 = s.clone(); if let Ok(g) = std::env::var("CHECKGAP") { s2.part_gap = g.parse().unwrap(); }
+        let issues = check(&meshes, &s2, &cancel).unwrap();
         assert!(issues.iter().all(|i| !i.severe), "{issues:?}");
         // Two overlapping cubes collide.
         let a = (0, cube.transformed(&M3::IDENTITY, v3(0.0, 0.0, 20.0)));
@@ -730,5 +1127,55 @@ mod tests {
         }
         let centre = cube.transformed(&M3::IDENTITY, v3(s.keepout_x, s.keepout_y, 20.0));
         assert!(keepout_issue(0, &centre, &s).unwrap().severe);
+        // A part far away whose side face lies on the line through the sensor spot is fine.
+        let side = cube.transformed(&M3::IDENTITY, v3(-20.0, s.keepout_y + 10.0, 20.0));
+        assert!(keepout_issue(0, &side, &s).is_none());
     }
 }
+#[cfg(test)]
+mod bench {
+    //! Packing benchmark: `cargo test --release bench_nest -- --ignored --nocapture` (GAP=… part gap, VOX=… voxel size).
+    use super::*;
+    fn boxm(x: f64, y: f64, z: f64) -> Arc<Mesh> {
+        let sc = M3([[x, 0.0, 0.0], [0.0, y, 0.0], [0.0, 0.0, z]]);
+        Arc::new(crate::geom::cube(1.0).centered().transformed(&sc, V3::default()))
+    }
+    fn lshape() -> Arc<Mesh> {
+        let mut tris = boxm(40.0, 10.0, 10.0).transformed(&M3::IDENTITY, v3(0.0, -10.0, 0.0)).tris;
+        tris.extend(boxm(10.0, 30.0, 10.0).transformed(&M3::IDENTITY, v3(-15.0, 10.0, 0.0)).tris);
+        Arc::new(Mesh { tris })
+    }
+    fn run(name: &str, parts: &[NestPart], rot: NestRotation, t: f64) {
+        let mut s = Settings { nest_time_limit: t, nest_rotation: rot, ..Default::default() };
+        if let Ok(g) = std::env::var("GAP") {
+            s.part_gap = g.parse().unwrap();
+        }
+        if let Ok(v) = std::env::var("VOX") {
+            s.voxel_size = v.parse().unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let st = Instant::now();
+        let r = nest(parts, &s, &cancel, &mut |_, _| {}).unwrap();
+        let el = st.elapsed().as_secs_f64();
+        let by: HashMap<usize, &NestPart> = parts.iter().map(|p| (p.id, p)).collect();
+        let meshes: Vec<(usize, Mesh)> = r.placed.iter().map(|p| (p.id, by[&p.id].mesh.transformed(&p.rot, p.pos))).collect();
+        let issues = check(&meshes, &s, &cancel).unwrap();
+        println!("{name}: placed {} unplaced {} height {:.1} density {:.3} tries {} time {el:.1}s issues {}", r.placed.len(), r.unplaced.len(), r.height, r.density, r.tries, issues.len());
+    }
+    #[test]
+    #[ignore]
+    fn bench_nest() {
+        let ms = [boxm(40.0, 20.0, 10.0), boxm(25.0, 25.0, 25.0), boxm(60.0, 10.0, 8.0), boxm(15.0, 15.0, 30.0), boxm(10.0, 10.0, 10.0), lshape()];
+        let mut parts = Vec::new();
+        for (d, m) in ms.iter().enumerate() {
+            for _ in 0..10 {
+                parts.push(NestPart { id: parts.len(), def: d, mesh: m.clone(), rot: M3::IDENTITY, pos: V3::default(), locked: false });
+            }
+        }
+        run("60 Teile, nur Z, 30 s", &parts, NestRotation::ZOnly, 30.0);
+        run("60 Teile, frei, 30 s", &parts, NestRotation::Free, 30.0);
+        let fill: Vec<NestPart> = (0..400).map(|i| NestPart { id: i, def: 0, mesh: ms[0].clone(), rot: M3::IDENTITY, pos: V3::default(), locked: false }).collect();
+        run("Auffüllen 40x20x10, nur Z, 20 s", &fill, NestRotation::ZOnly, 20.0);
+    }
+}
+
