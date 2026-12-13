@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod ovl;
+
 #[derive(Clone)]
 pub struct NestPart {
     pub id: usize,
@@ -456,6 +458,9 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
     out.into_inner().unwrap().into_iter().map(|r| r.unwrap()).collect()
 }
 
+/// Share of the time limit for the overlap minimisation (`ovl`) after the order search.
+const OVL_SHARE: f64 = 0.4;
+
 /// Order and orientation choices of one nesting attempt.
 #[derive(Clone)]
 struct Plan {
@@ -602,6 +607,11 @@ pub fn nest_from(parts: &[NestPart], s: &Settings, resume: bool, cancel: &Atomic
     let start = Instant::now();
     let limit = s.nest_time_limit.max(0.5);
     let deadline = start + Duration::from_secs_f64(limit);
+    // The last part of the time goes to the overlap minimisation (`ovl`).
+    // In the benchmark (60 parts, 30 s) 40 % gave the lowest layouts: 125–128 instead of 134–135 mm
+    // with Z rotation only, 120.7 instead of 130.7 mm with free rotation.
+    let ovl_share: f64 = std::env::var("NEST_OVL").ok().and_then(|x| x.parse().ok()).unwrap_or(OVL_SHARE);
+    let search_end = start + Duration::from_secs_f64(limit * (1.0 - ovl_share));
     let none: Vec<Option<u16>> = vec![None; parts.len()];
     let shape_z = |p: &NestPart| {
         let (lo, hi) = placed_shape(&p.mesh, &p.rot, s).bounds();
@@ -637,13 +647,13 @@ pub fn nest_from(parts: &[NestPart], s: &Settings, resume: bool, cancel: &Atomic
         let b = best.lock().unwrap();
         b.2.unplaced.is_empty() && b.2.height <= s.floor_gap + lowest + v
     };
-    if movable.len() >= 2 && !optimal && Instant::now() < deadline {
+    if movable.len() >= 2 && !optimal && Instant::now() < search_end {
         let stop = AtomicBool::new(false);
         std::thread::scope(|sc| {
             for w in 0..threads() {
                 let (best, tries, stop, orders, nvar, cache, base_grid, none) = (&best, &tries, &stop, &orders, &nvar, &cache, &base_grid, &none);
                 sc.spawn(move || {
-                    let halt = || stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) || Instant::now() >= deadline;
+                    let halt = || stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) || Instant::now() >= search_end;
                     let mut rng = Rng(0x9E3779B97F4A7C15 ^ ((w as u64 + 1).wrapping_mul(0xD1B54A32D192ED03)));
                     let mut cur = {
                         let b = best.lock().unwrap();
@@ -652,7 +662,7 @@ pub fn nest_from(parts: &[NestPart], s: &Settings, resume: bool, cancel: &Atomic
                     // Workers 0.. first try the other start orders (not when continuing a layout).
                     if let Some(o) = orders.get(w + 1).filter(|_| !resume) {
                         let plan = Plan { order: o.clone(), force: none.clone() };
-                        let Some(r) = run_once(parts, &plan, cache, base_grid, s, cancel, deadline, false, &mut |_| {}) else { return };
+                        let Some(r) = run_once(parts, &plan, cache, base_grid, s, cancel, search_end, false, &mut |_| {}) else { return };
                         tries.fetch_add(1, Ordering::Relaxed);
                         let sc = score(&r);
                         let plan = Plan { force: r.variant.clone(), ..plan };
@@ -665,7 +675,7 @@ pub fn nest_from(parts: &[NestPart], s: &Settings, resume: bool, cancel: &Atomic
                     while !halt() {
                         let mut plan = cur.1.clone();
                         mutate(&mut rng, &mut plan, nvar);
-                        let Some(r) = run_once(parts, &plan, cache, base_grid, s, cancel, deadline, false, &mut |_| {}) else { return };
+                        let Some(r) = run_once(parts, &plan, cache, base_grid, s, cancel, search_end, false, &mut |_| {}) else { return };
                         if halt() {
                             return; // possibly cut short by the time limit
                         }
@@ -692,17 +702,40 @@ pub fn nest_from(parts: &[NestPart], s: &Settings, resume: bool, cancel: &Atomic
                 let lim = s.nest_time_limit.max(0.5);
                 let h = best.lock().unwrap().2.height;
                 progress(0.7 + 0.25 * (el / lim).min(1.0) as f32, format!("Verbessern: Versuch {}, Bauhöhe {h:.1} mm", tries.load(Ordering::Relaxed)));
-                if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                if cancel.load(Ordering::Relaxed) || Instant::now() >= search_end {
                     stop.store(true, Ordering::Relaxed);
                     break;
                 }
             }
         });
     }
+    let (mut best_sc, _, mut res) = best.into_inner().unwrap();
+    if ovl_share > 0.0 && !optimal && !cancel.load(Ordering::Relaxed) && Instant::now() < deadline {
+        let from = res.clone();
+        let found: Vec<Option<NestResult>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..threads().min(8))
+                .map(|w| {
+                    let (from, cache, base_grid) = (&from, &cache, &base_grid);
+                    sc.spawn(move || ovl::run(parts, from, cache, base_grid, s, cancel, deadline, 0x2545F4914F6CDD1D ^ (w as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15)))
+                })
+                .collect();
+            while hs.iter().any(|h| !h.is_finished()) {
+                std::thread::sleep(Duration::from_millis(100));
+                let el = start.elapsed().as_secs_f64();
+                progress(0.7 + 0.25 * (el / limit).min(1.0) as f32, format!("Überlappung abbauen (Start {:.1} mm)", from.height));
+            }
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for r in found.into_iter().flatten() {
+            if score(&r) < best_sc {
+                best_sc = score(&r);
+                res = r;
+            }
+        }
+    }
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let mut res = best.into_inner().unwrap().2;
     res.tries = tries.load(Ordering::Relaxed);
     progress(0.95, format!("Verdichten (Bauhöhe {:.1} mm)", res.height));
     compact(parts, &mut res, s, cancel)?;
@@ -1359,8 +1392,10 @@ mod bench {
                 parts.push(NestPart { id: parts.len(), def: d, mesh: m.clone(), rot: M3::IDENTITY, pos: V3::default(), locked: false });
             }
         }
-        run("60 Teile, nur Z, 30 s", &parts, NestRotation::ZOnly, 30.0);
-        run("60 Teile, frei, 30 s", &parts, NestRotation::Free, 30.0);
+        let bt: f64 = std::env::var("BT").ok().and_then(|x| x.parse().ok()).unwrap_or(30.0);
+        run("60 Teile, nur Z", &parts, NestRotation::ZOnly, bt);
+        run("60 Teile, frei", &parts, NestRotation::Free, bt);
+        if std::env::var("BT").is_ok() { return; }
         let fill: Vec<NestPart> = (0..400).map(|i| NestPart { id: i, def: 0, mesh: ms[0].clone(), rot: M3::IDENTITY, pos: V3::default(), locked: false }).collect();
         run("Auffüllen 40x20x10, nur Z, 20 s", &fill, NestRotation::ZOnly, 20.0);
     }

@@ -5,6 +5,7 @@ Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automa
 ## v0.3.7
 
 - **Nesting probiert mehr in derselben Zeit:** Der Überlappungstest merkt sich, welches Nachbarteil zuletzt im Weg war, und springt über besetzte Bereiche hinweg. Im Test (60 Teile, 30 s) schafft das Nesting dadurch 2,5- bis 5-mal so viele Versuche, bei „nur Z“ sinkt die Bauhöhe von 137,7 auf 132–133 mm. Die Rechenzeit bleibt beim eingestellten Zeitlimit.
+- **Neu: Überlappungs-Minimierung:** Die letzten 40 % der Nesting-Zeit senken die Zielhöhe Schritt für Schritt um einen Voxel. Teile darüber werden nach unten gedrückt, auch wenn sie sich dann überlappen, und einzeln so verschoben oder gedreht, dass die Überlappung verschwindet (Verfahren aus der Forschung zu Voxel-Nesting). Im Test mit 60 gemischten Teilen sinkt die Bauhöhe bei freier Drehung von 130,7 auf 120,7 mm, bei „nur Z“ von 134–135 auf 125–128 mm.
 - **Neu: „Weiter verbessern“ (🔁, Umschalt+A):** Sucht vom aktuellen Stand aus weiter, statt neu anzufangen. Die Teile behalten ihre Ausrichtung als Startpunkt. Die neue Anordnung wird nur übernommen, wenn sie niedriger ist, sonst bleibt alles, wie es war.
 
 ## v0.3.6
