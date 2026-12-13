@@ -9,6 +9,7 @@ mod amprint;
 mod compare;
 mod editor;
 mod geom;
+mod gpu3d;
 mod lan;
 mod launcher;
 mod nest;
@@ -282,5 +283,15 @@ fn run_editor(screenshot: Option<PathBuf>, _files: Vec<String>) -> eframe::Resul
         }
     }
     options.viewport = viewport;
-    eframe::run_native("s2-job-editor", options, Box::new(move |_cc| Ok(Box::new(EditorApp(editor::Editor::new(screenshot))))))
+    // Depth buffer for the GPU 3D view (gpu3d.rs); without wgpu the software view is used.
+    options.depth_buffer = gpu3d::DEPTH_BITS;
+    let msaa = options.multisampling as u32;
+    eframe::run_native(
+        "s2-job-editor",
+        options,
+        Box::new(move |cc| {
+            let gpu = cc.wgpu_render_state.as_ref().is_some_and(|rs| gpu3d::init(rs, msaa)) && std::env::var_os("S2_NO_GPU").is_none();
+            Ok(Box::new(EditorApp(editor::Editor::new(screenshot).with_gpu(gpu))))
+        }),
+    )
 }
