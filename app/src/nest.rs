@@ -404,7 +404,6 @@ fn mutate(rng: &mut Rng, plan: &mut Plan, nvar: &[usize]) {
 /// all Z angles, improved by a parallel local search over order and orientations until the time
 /// limit, then compacted on a finer grid. None when cancelled.
 pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mut dyn FnMut(f32, String)) -> Option<NestResult> {
-    let start = Instant::now();
     let v = s.voxel_size.max(0.1);
     let steps = ((360.0 / s.nest_angle_step.max(1.0)).round() as usize).max(1);
     let angles: Vec<f64> = (0..steps).map(|i| i as f64 * 2.0 * PI / steps as f64).collect();
@@ -498,6 +497,8 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
     by(&|i| parts[i].mesh.volume());
     by(&|i| size(i).z);
     by(&|i| size(i).x * size(i).y);
+    // The time limit counts from here: voxelizing has to happen anyway (and is slow in debug builds).
+    let start = Instant::now();
     let deadline = start + Duration::from_secs_f64(s.nest_time_limit.max(0.5));
     let none: Vec<Option<u16>> = vec![None; parts.len()];
     let first_plan = Plan { order: orders[0].clone(), force: none.clone() };
@@ -1105,7 +1106,8 @@ mod tests {
         let parts: Vec<NestPart> =
             (0..6).map(|i| NestPart { id: i, def: 0, mesh: cube.clone(), rot: M3::IDENTITY, pos: V3::default(), locked: false }).collect();
         let mut s = Settings::default();
-        s.nest_time_limit = 0.5;
+        // Enough for the first pass in a debug build too (the time limit cuts it off otherwise).
+        s.nest_time_limit = 2.0;
         s.nest_angle_step = 90.0;
         let cancel = AtomicBool::new(false);
         let r = nest(&parts, &s, &cancel, &mut |_, _| {}).unwrap();
