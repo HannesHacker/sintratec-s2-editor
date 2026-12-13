@@ -2,6 +2,16 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
+## v0.3.4
+
+- **Abstände wie in Central:** Neue Standardwerte 4 mm zwischen Teilen und 0 mm zur Wand (bisher 3 mm und 5 mm), genau wie im Nesting von Sintratec Central 2. Die empfohlene Fläche (Ø130 mm) hat selbst schon Reserve zum Pulverrand. Im Test wird der Bauraum dadurch etwas dichter als mit 3/5 mm, beim Auffüllen passen 141 statt 120 Teile. Bestehende Projekte behalten ihre gespeicherten Abstände.
+- **Abstände stimmen jetzt wirklich:** Bisher lagen Teile nach dem Nesting teils nur 2 bis 2,5 mm auseinander, obwohl 3 mm eingestellt waren (die Prüfung meldete dann „Abstand Teil–Teil unter 3,0 mm“). Jetzt hält das Nesting den eingestellten Abstand zu Teilen, Wand und Sensorfleck sicher ein. Bei gleicher Einstellung wird der Bauraum dadurch etwas höher. Wer enger packen will, stellt den Abstand Teil–Teil kleiner (z. B. 2 mm).
+- **Nesting nutzt alle Prozessorkerne:** Voxelisieren, erste Platzierung und das Verbessern laufen parallel. Beim Auffüllen des Bauraums passen dadurch in derselben Zeit deutlich mehr Teile hinein (Test: 174 statt 119 Teile in 20 s).
+- **Verbessern sucht gezielt und schneller:** Die Suche merkt sich die beste Lösung, probiert verschiedene Startreihenfolgen (nach Volumen, Höhe, Grundfläche) und variiert neben der Reihenfolge auch die Drehung einzelner Teile. Die übrigen Teile behalten dabei ihre Drehung, und gleiche Drehungen symmetrischer Teile werden nur einmal geprüft. Dadurch schafft das Nesting bei freier Drehung rund 170 statt 9 Versuche in 30 s, bei nur Z-Drehung rund 200 statt 11.
+- **Teile legen sich an:** Bei gleicher Höhe wählt das Nesting den Platz, an dem das Teil an Nachbarteilen oder der Wand anliegt, statt möglichst nah zur Mitte. So bleiben weniger Lücken.
+- **Feinverdichtung:** Zum Schluss rutschen die Teile auf einem viermal feineren Raster (0,25 mm) nach unten und, wenn sie dadurch weiter fallen, zur Seite. Das spart im Test 9 bis 13 mm Bauhöhe.
+- **Fehlalarm Sensorfleck behoben:** Die Prüfung meldete „Teil ragt in den Sensorfleck“ bei Teilen, deren senkrechte Seitenfläche genau auf Höhe Y = 0 lag, auch wenn sie weit weg waren.
+
 ## v0.3.3
 
 - **Rückfrage bei Problemen:** Liegt ein Teil außerhalb des Bauraums oder kollidieren Teile (rot markiert), fragt der Editor vor dem Exportieren und Hochladen nach, statt den Druckjob still rauszugeben.
