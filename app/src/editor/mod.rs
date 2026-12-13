@@ -491,7 +491,7 @@ impl Editor {
             .into_iter()
             .map(|i| {
                 let inst = &self.proj.insts[i];
-                NestPart { id: i, def: inst.def, mesh: Arc::new(slice::scale_centered(&self.proj.defs[inst.def].mesh, &self.proj.settings)), rot: inst.matrix(), pos: inst.pos, locked: inst.locked }
+                NestPart { id: i, def: inst.def, mesh: self.proj.defs[inst.def].mesh.clone(), rot: inst.matrix(), pos: inst.pos, locked: inst.locked }
             })
             .collect();
         if parts.iter().all(|p| p.locked) {

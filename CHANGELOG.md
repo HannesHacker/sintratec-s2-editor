@@ -2,6 +2,12 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
+## v0.3.6
+
+- **Keine orangen Teile mehr nach dem Nesting:** Das Nesting hat den Schwundausgleich (+4,6 % / +2 %) anders gerechnet als Prüfung und Slicer. Bei gedrehten Teilen kamen sich deshalb einzelne Teile um ein paar Zehntel Millimeter zu nahe und wurden orange markiert. Jetzt rechnet das Nesting genau wie der Slicer.
+- **Abstand auch bei schrägen Flächen exakt:** Die Feinverdichtung prüft den Abstand jetzt ohne Rundungsfehler und schiebt Teile, die nach der Grobsuche zu nah stehen, ein Stück auseinander. Im Test mit L-Winkel, U-Profil und Ring (75 Teile) gibt es keinen einzigen Hinweis mehr. Teile dürfen außerdem bis direkt an Wand und Boden, statt dort unnötig Platz zu lassen.
+- **Schneller fertig:** Stehen alle Teile schon in einer Lage auf dem Boden, hört das Nesting sofort auf, statt das Zeitlimit abzuwarten.
+
 ## v0.3.5
 
 - **Schraffur wie in Central:** Verglichen mit einer echten Central-Datei (Richtungstest-STL, PA12 Balanced) fährt der Editor die Schraffur jetzt genauso: Vor und nach jeder Linie 3 mm Vor- und Nachlauf ohne Laser, damit der Spiegel beim Belichten schon auf Tempo ist (neue Einstellung „Vor-/Nachlauf“ unter Schraffur). Die Scanrichtung dreht sich jede Schicht um 90° (45°, 315°, 225°, 135°), das Linienraster verschiebt sich jede Schicht ein Stück, und die letzte Linie vor dem Rand fällt weg wie in Central.

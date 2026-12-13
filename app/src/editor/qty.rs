@@ -31,7 +31,7 @@ impl Editor {
             return;
         };
         let base = self.proj.insts[src].clone();
-        let mesh = Arc::new(slice::scale_centered(&self.proj.defs[d].mesh, &self.proj.settings));
+        let mesh = self.proj.defs[d].mesh.clone();
         let mut s = self.proj.settings.clone();
         if q.fill && q.limit_height {
             s.build_height = (q.max_height + s.top_gap).min(s.build_height);
@@ -45,7 +45,7 @@ impl Editor {
                 .filter(|&i| fill || self.proj.insts[i].def != d || self.proj.insts[i].locked)
                 .map(|i| {
                     let inst = &self.proj.insts[i];
-                    NestPart { id: i, def: inst.def, mesh: Arc::new(slice::scale_centered(&self.proj.defs[inst.def].mesh, &self.proj.settings)), rot: inst.matrix(), pos: inst.pos, locked: true }
+                    NestPart { id: i, def: inst.def, mesh: self.proj.defs[inst.def].mesh.clone(), rot: inst.matrix(), pos: inst.pos, locked: true }
                 })
                 .collect()
         } else {
