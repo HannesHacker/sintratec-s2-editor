@@ -57,6 +57,8 @@ pub struct Settings {
     pub hatch_angle_odd: f64,
     pub hatch_inset: f64,
     pub hatch_power: f64,
+    /// Laser-off run-in before and overrun after every hatch line, at scan speed (Central: 3 mm).
+    pub hatch_lead: f64,
     // Konturen
     pub contour_offset_1: f64,
     pub contour2: bool,
@@ -123,6 +125,7 @@ impl Default for Settings {
             hatch_angle_odd: 135.0,
             hatch_inset: 0.25,
             hatch_power: 100.0,
+            hatch_lead: 3.0,
             contour_offset_1: 0.19,
             contour2: false,
             contour_offset_2: 0.0,
@@ -207,6 +210,7 @@ pub fn fields() -> Vec<Field> {
         field!("Schraffur", "Linienabstand", "mm", false, 3, 0.01, 2.0, hatch_spacing, "Central PA12 Balanced: 0,130 mm"),
         field!("Schraffur", "Abstand Kontur", "mm", true, 3, 0.0, 2.0, hatch_inset, "Schraffur endet so weit innerhalb der Teilkontur (Central: 0,25 mm)"),
         field!("Schraffur", "Leistung", "%", true, 0, 0.0, 100.0, hatch_power, ""),
+        field!("Schraffur", "Vor-/Nachlauf", "mm", true, 1, 0.0, 10.0, hatch_lead, "Spiegel läuft vor und nach jeder Linie so weit ohne Laser mit, damit er beim Belichten schon auf Tempo ist (Central: 3 mm)"),
         field!("Schraffur", "Geschwindigkeit", "", true, 0, 0.0, 1.0e9, speed_normal, "Feld speed (Central PA12: 3000000)"),
         field!("Schraffur", "Winkel gerade", "°", true, 1, 0.0, 180.0, hatch_angle_even, "Schicht 0, 2, 4 … (Originaldatei: 45°)"),
         field!("Schraffur", "Winkel ungerade", "°", true, 1, 0.0, 180.0, hatch_angle_odd, "Schicht 1, 3, 5 … (Originaldatei: 135°)"),

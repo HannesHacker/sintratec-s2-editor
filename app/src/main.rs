@@ -5,6 +5,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod amprint;
+#[cfg(test)]
+mod compare;
 mod editor;
 mod geom;
 mod gpu3d;
