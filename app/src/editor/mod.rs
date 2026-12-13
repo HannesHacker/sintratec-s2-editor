@@ -482,7 +482,7 @@ impl Editor {
         self.rev += 1;
     }
 
-    fn start_nest(&mut self, ctx: &egui::Context) {
+    fn start_nest(&mut self, ctx: &egui::Context, resume: bool) {
         if self.busy() {
             return;
         }
@@ -499,7 +499,8 @@ impl Editor {
             return;
         }
         let s = self.proj.settings.clone();
-        self.task = Some(spawn("Auto-Nesting", ctx, move |cancel, prog| match nest::nest(&parts, &s, cancel, prog) {
+        let title = if resume { "Weiter verbessern" } else { "Auto-Nesting" };
+        self.task = Some(spawn(title, ctx, move |cancel, prog| match nest::nest_from(&parts, &s, resume, cancel, prog) {
             Some(r) => Outcome::Nested(r),
             None => Outcome::Cancelled,
         }));
@@ -703,6 +704,9 @@ impl Editor {
                 }
                 self.status = msg.join(" · ");
             }
+            Outcome::Nested(r) if !r.improved => {
+                self.status = format!("Weiter verbessern: keine niedrigere Anordnung gefunden ({} Versuche), aktuelle Anordnung bleibt", r.tries);
+            }
             Outcome::Nested(r) => {
                 self.snapshot();
                 for p in &r.placed {
@@ -778,8 +782,8 @@ impl Editor {
         if ctx.egui_wants_keyboard_input() || self.tab != Tab::Prepare {
             return;
         }
-        let (ctrl, keys) = ctx.input(|i| {
-            (i.modifiers.command, [Key::O, Key::A, Key::M, Key::R, Key::S, Key::F, Key::Delete, Key::Z, Key::Y, Key::Escape, Key::Q].map(|k| i.key_pressed(k)))
+        let (ctrl, shift, keys) = ctx.input(|i| {
+            (i.modifiers.command, i.modifiers.shift, [Key::O, Key::A, Key::M, Key::R, Key::S, Key::F, Key::Delete, Key::Z, Key::Y, Key::Escape, Key::Q].map(|k| i.key_pressed(k)))
         });
         let [o, a, m, r, s, f, del, z, y, esc, q] = keys;
         if ctrl && z {
@@ -795,7 +799,7 @@ impl Editor {
                 self.start_orient(ctx);
             }
             if a {
-                self.start_nest(ctx);
+                self.start_nest(ctx, shift);
             }
             if m {
                 self.mode = Mode::Move;
