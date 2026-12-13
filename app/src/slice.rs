@@ -232,17 +232,24 @@ fn layer_records(loops: &[(u16, Vec<P2>)], layer: usize, s: &Settings) -> (Vec<R
         owner.push(part);
     };
 
-    // Hatch: scan lines perpendicular to `nrm`, spaced on a global grid, filled even/odd.
-    let ang = if layer.is_multiple_of(2) { s.hatch_angle_even } else { s.hatch_angle_odd }.to_radians();
+    // Hatch like Central 2 (checked against samples/central/): scan lines on a grid shared by
+    // all parts, filled even/odd, each line run back and forth (boustrophedon). The scan
+    // direction turns by −90° every layer (45°, 315°, 225°, 135° with the default angles) and the
+    // lines follow each other in the direction 90° clockwise of it. The grid moves by a
+    // pseudo-random fraction of the spacing every layer, as Central's does.
+    let flip = matches!(layer % 4, 1 | 2);
+    let base = if layer.is_multiple_of(2) { s.hatch_angle_even } else { s.hatch_angle_odd };
+    let ang = (base + if flip { 180.0 } else { 0.0 }).to_radians();
     let dir = (ang.cos(), ang.sin());
     let nrm = (-dir.1, dir.0);
     let sp = s.hatch_spacing.max(0.001);
+    let phase = layer_random(layer, 0x5eed) * sp;
     let mut lines: HashMap<i64, Vec<(f64, u16)>> = HashMap::new();
     let hatch_loops = offset_all(loops, s.hatch_inset);
     for (part, lp) in &hatch_loops {
         for w in lp.windows(2) {
             let (a, b) = (w[0], w[1]);
-            let (ca, cb) = (a.0 * nrm.0 + a.1 * nrm.1, b.0 * nrm.0 + b.1 * nrm.1);
+            let (ca, cb) = (a.0 * nrm.0 + a.1 * nrm.1 - phase, b.0 * nrm.0 + b.1 * nrm.1 - phase);
             if (ca - cb).abs() < 1e-12 {
                 continue;
             }
@@ -257,25 +264,43 @@ fn layer_records(loops: &[(u16, Vec<P2>)], layer: usize, s: &Settings) -> (Vec<R
             }
         }
     }
-    let mut keys: Vec<i64> = lines.keys().copied().collect();
+    // Central ends the sweep one spacing early: the last spacing before the far edge of the
+    // layer stays without a line (measured: the last line is 0.13–0.26 mm from the edge, the
+    // first 0–0.13 mm).
+    let c_end = hatch_loops.iter().flat_map(|(_, lp)| lp.iter()).map(|p| p.0 * nrm.0 + p.1 * nrm.1).fold(f64::MAX, f64::min);
+    let mut keys: Vec<i64> = lines.keys().copied().filter(|&i| i as f64 * sp + phase >= c_end + sp).collect();
     keys.sort();
+    keys.reverse(); // the lines follow each other along −nrm
+    let lead = s.hatch_lead.max(0.0);
     let mut first = true;
     for (n, i) in keys.iter().enumerate() {
         let mut xs = lines.remove(i).unwrap();
         xs.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let c = *i as f64 * sp;
+        let c = *i as f64 * sp + phase;
         let mut segs: Vec<(f64, f64, u16)> = xs.chunks(2).filter(|p| p.len() == 2).map(|p| (p[0].0, p[1].0, p[0].1)).collect();
-        if n % 2 == 1 {
+        let back = n % 2 == 1;
+        if back {
             // boustrophedon: every other scan line runs backwards
             segs.reverse();
             for sg in &mut segs {
                 std::mem::swap(&mut sg.0, &mut sg.1);
             }
         }
+        let run = if back { -lead } else { lead };
         for (s0, s1, part) in segs {
             let at = |t: f64| (c * nrm.0 + t * dir.0, c * nrm.1 + t * dir.1);
-            push(at(s0), POWER_OFF, speed_j, TYPE_HATCH, part, &mut recs, &mut owner);
+            // Run-in: jump to `lead` before the line and get up to speed with the laser off; the
+            // first line of a layer starts straight away. Overrun: `lead` past the end.
+            if first || lead == 0.0 {
+                push(at(s0), POWER_OFF, speed_j, TYPE_HATCH, part, &mut recs, &mut owner);
+            } else {
+                push(at(s0 - run), POWER_OFF, speed_j, TYPE_HATCH, part, &mut recs, &mut owner);
+                push(at(s0), POWER_OFF, speed_n, TYPE_HATCH, part, &mut recs, &mut owner);
+            }
             push(at(s1), hatch_p, speed_n, TYPE_HATCH, part, &mut recs, &mut owner);
+            if lead > 0.0 {
+                push(at(s1 + run), POWER_OFF, speed_n, TYPE_HATCH, part, &mut recs, &mut owner);
+            }
             first = false;
         }
     }
@@ -284,7 +309,13 @@ fn layer_records(loops: &[(u16, Vec<P2>)], layer: usize, s: &Settings) -> (Vec<R
         offsets.push(s.contour_offset_2);
     }
     for off in offsets {
-        for (part, lp) in offset_all(loops, off) {
+        let mut cl = offset_all(loops, off);
+        // Central's order: from the top (largest Y) down.
+        let top = |l: &Vec<P2>| l.iter().map(|p| p.1).fold(f64::MIN, f64::max);
+        cl.sort_by(|a, b| top(&b.1).total_cmp(&top(&a.1)));
+        for (k, (part, lp)) in cl.into_iter().enumerate() {
+            // The seam moves: every layer each contour starts at a pseudo-random corner.
+            let lp = rotate_start(&lp, (layer_random(layer, 0xc0de + k as u64) * (lp.len() - 1) as f64) as usize);
             let sp0 = if first { speed_j } else { speed_c };
             first = false;
             push(lp[0], POWER_OFF, sp0, TYPE_CONTOUR, part, &mut recs, &mut owner);
@@ -294,6 +325,27 @@ fn layer_records(loops: &[(u16, Vec<P2>)], layer: usize, s: &Settings) -> (Vec<R
         }
     }
     (recs, owner, burn, jump)
+}
+
+/// Repeatable number in [0, 1) per layer (and salt), so the same job always exports the same file.
+fn layer_random(layer: usize, salt: u64) -> f64 {
+    // splitmix64
+    let mut z = (layer as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(salt.wrapping_mul(0xBF58_476D_1CE4_E5B9));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// A closed loop (last point = first) starting at point `k` instead.
+fn rotate_start(lp: &[P2], k: usize) -> Vec<P2> {
+    let n = lp.len() - 1;
+    if n < 3 || k.is_multiple_of(n) {
+        return lp.to_vec();
+    }
+    let mut out: Vec<P2> = (0..n).map(|i| lp[(i + k) % n]).collect();
+    out.push(out[0]);
+    out
 }
 
 fn area(lp: &[P2]) -> f64 {
@@ -381,13 +433,25 @@ mod tests {
         assert!(((l0[1].x - l0[0].x).abs() - (l0[1].y - l0[0].y).abs()).abs() <= 1);
         assert!((l0[1].x - l0[0].x) * (l0[1].y - l0[0].y) > 0);
         // 10 mm square minus 0.25 mm inset at 0.130 mm spacing: about 105 lines along the diagonal.
-        let hatch_lines = l0[..first_contour].len() / 2;
+        let hatch_lines = l0[..first_contour].iter().filter(|p| p.power > 0).count();
         assert!((95..115).contains(&hatch_lines), "{hatch_lines}");
         // Contour 0.19 mm inside the 10 mm square, hatch ends 0.25 mm inside.
         let max_c = c.iter().map(|p| p.x).max().unwrap();
         assert!((max_c - 4810).abs() <= 2, "{max_c}");
-        let max_h = l0[..first_contour].iter().map(|p| p.x).max().unwrap();
+        let burn_ends = |l: &[Rec]| l.windows(2).filter(|w| w[1].power > 0).flat_map(|w| [w[0], w[1]]).collect::<Vec<_>>();
+        let max_h = burn_ends(&l0[..first_contour]).iter().map(|p| p.x).max().unwrap();
         assert!(max_h <= 4750 + 2, "{max_h}");
+        // 3 mm run-in and overrun with the laser off at scan speed, except before the first line.
+        let h = &l0[..first_contour];
+        assert_eq!((h[2].power, h[2].speed), (0, 3_000_000));
+        assert!(((h[2].x - h[1].x) as f64).hypot((h[2].y - h[1].y) as f64) > 2999.0);
+        assert_eq!((h[3].power, h[3].speed, h[4].power, h[4].speed), (0, 30_000_000, 0, 3_000_000));
+        // The scan direction turns by −90° per layer: 45°, 315°, 225°, 135°.
+        for (k, (sx, sy)) in [(1, 1), (1, -1), (-1, -1), (-1, 1)].into_iter().enumerate() {
+            let l = &r.job.layers[k];
+            let b = l.iter().position(|p| p.power > 0).unwrap();
+            assert_eq!(((l[b].x - l[b - 1].x).signum(), (l[b].y - l[b - 1].y).signum()), (sx, sy), "Schicht {k}");
+        }
     }
 
     #[test]

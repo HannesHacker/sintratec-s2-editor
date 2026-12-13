@@ -66,8 +66,11 @@ Richtungstest-STL (Würfel 10 mm auf +X, 5 mm auf +Y, 2 mm im Ursprung) in Centr
 - Achsen wie in der STL (nicht gespiegelt, nicht gedreht). Einheit **µm** bestätigt: Konturmaße = STL-Maß × 1,046 − 2 × 0,19 mm.
 - Schrumpfausgleich 1,046 (XY, um die Mitte des ganzen STL) und 1,020 (Z): 10-mm-Würfel = 102 Schichten, 5 mm = 51, 2 mm = 20.
 - Kontur 0,19 mm innerhalb der Außenkante, Schraffurenden 0,06 mm innerhalb der Kontur (also 0,25 mm Einzug), Schraffurabstand 0,130 mm, 45° in geraden und 135° in ungeraden Schichten, ein gemeinsames Raster für alle Teile einer Schicht.
-- Konturen gegen den Uhrzeigersinn. Der **Startpunkt der Kontur wandert** von Schicht zu Schicht zu einer anderen Ecke (Naht verteilen).
+- Linien je Scanlinie hin und her (Boustrophedon) über alle Teile hinweg. Die Scanrichtung der ersten Linie dreht sich jede Schicht um −90° (45°, 315°, 225°, 135°, …), die Linien folgen 90° im Uhrzeigersinn dazu aufeinander.
+- Die Lage des Rasters wechselt von Schicht zu Schicht scheinbar zufällig (bei gleicher Geometrie und gleichem Winkel). Die erste Linie liegt 0–0,13 mm vom Rand, die letzte 0,13–0,26 mm: Central lässt die letzte Linie vor dem Rand weg.
 - Jede Schraffurlinie hat **3 mm Vor- und Nachlauf ohne Laser** im Scan-Tempo (`power 0`, `speed 3000000`, Typ 200): Sprung (30000000) zum Anlaufpunkt, 3 mm anfahren, belichten, 3 mm auslaufen. Die erste Linie einer Schicht beginnt ohne Vorlauf. Dadurch reicht die Datei bis 3 mm über die Teile hinaus.
+- Konturen gegen den Uhrzeigersinn, von oben nach unten (größtes Y zuerst). Der **Startpunkt der Kontur** springt von Schicht zu Schicht zufällig auf eine andere Ecke (Naht verteilen).
+- Wegen der zufälligen Rasterlage und Naht kann keine zweite Software bitgleich dieselbe Datei erzeugen. Der Editor macht ab 0.3.5 dasselbe mit festem Pseudo-Zufall (gleicher Job = gleiche Datei).
 
 ## Offene Punkte
 

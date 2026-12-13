@@ -4,7 +4,9 @@
 //!
 //! Reference pairs: `samples/central/<name>.stl` + `<name>_<profile id>.amprint` (sliced in
 //! Central with that profile). The test slices the STL with the same profile and prints the
-//! report: `cargo test central_reference -- --nocapture`.
+//! report: `cargo test central_reference -- --nocapture`. Central moves the hatch grid and the
+//! seams randomly every layer, so the files are never byte-identical; the test compares what
+//! follows from them instead.
 
 use crate::amprint::{Job, Rec, TYPE_CONTOUR, TYPE_HATCH};
 
@@ -51,6 +53,14 @@ pub struct Features {
     pub idle_len: f64,
     pub ccw_share: f64,
     pub hatch_first: bool,
+    /// Direction of the first hatch line and the direction the lines follow each other in,
+    /// layers 0–3 (degrees, 0–360).
+    pub scan_dirs: Vec<f64>,
+    pub sweep_dirs: Vec<f64>,
+    /// Share of layers whose contours run from the top (largest Y) down.
+    pub top_down: f64,
+    /// Whether the first hatch line of a layer starts without run-in.
+    pub first_without_runin: bool,
     pub burn_mm: f64,
     pub jump_mm: f64,
 }
@@ -113,6 +123,8 @@ pub fn features(job: &Job) -> Features {
     let (mut even, mut odd, mut spacing, mut gaps, mut idle) = (vec![], vec![], vec![], vec![], vec![]);
     let (mut hp, mut hs, mut cp, mut cs, mut js) = (vec![], vec![], vec![], vec![], vec![]);
     let (mut ccw, mut nloops) = (0usize, 0usize);
+    let (mut td, mut td_n) = (0usize, 0usize);
+    let mut first_plain = 0usize;
     for (li, layer) in job.layers.iter().enumerate() {
         let lps = loops(layer);
         // Parts: a loop joins the part whose loop of an earlier layer lies at the same place.
@@ -134,6 +146,18 @@ pub fn features(job: &Job) -> Features {
                 }
                 Some(_) => {}
                 None => f.parts.push(Part { centroid: lp.centroid, size: lp.size, area: lp.area, first: li, last: li, starts: vec![start] }),
+            }
+        }
+        if lps.len() > 1 {
+            td_n += 1;
+            let top = |l: &Loop| l.pts.iter().map(|p| p.1).fold(f64::MIN, f64::max);
+            if lps.windows(2).all(|w| top(&w[0]) >= top(&w[1]) - 1e-6) {
+                td += 1;
+            }
+        }
+        if let Some(b) = layer.iter().position(|r| r.typ == TYPE_HATCH && r.power > 0) {
+            if b == 1 {
+                first_plain += 1;
             }
         }
         let contour: Vec<(P2, P2)> = lps.iter().flat_map(|l| l.pts.windows(2).map(|w| (w[0], w[1])).collect::<Vec<_>>()).collect();
@@ -183,6 +207,27 @@ pub fn features(job: &Job) -> Features {
         }
         let ang = median(long.iter().map(|s| (s.1 .1 - s.0 .1).atan2(s.1 .0 - s.0 .0).to_degrees().rem_euclid(180.0)).collect());
         if li % 2 == 0 { even.push(ang) } else { odd.push(ang) }
+        if li < 4 {
+            // Scan direction: the first line longer than 0.5 mm, turned back if it is an odd line.
+            let k = segs.iter().position(|s| (s.1 .0 - s.0 .0).hypot(s.1 .1 - s.0 .1) > 0.5).unwrap();
+            let s0 = segs[k];
+            let mut a = (s0.1 .1 - s0.0 .1).atan2(s0.1 .0 - s0.0 .0).to_degrees();
+            let rad = ang.to_radians();
+            let nn = (-rad.sin(), rad.cos());
+            let c = |s: &(P2, P2)| s.0 .0 * nn.0 + s.0 .1 * nn.1;
+            let mut lines_before = 0;
+            for w in segs[..=k].windows(2) {
+                if (c(&w[1]) - c(&w[0])).abs() > 0.01 {
+                    lines_before += 1;
+                }
+            }
+            if lines_before % 2 == 1 {
+                a += 180.0;
+            }
+            f.scan_dirs.push(a.rem_euclid(360.0).round());
+            let sweep = if c(segs.last().unwrap()) > c(&segs[0]) { nn } else { (-nn.0, -nn.1) };
+            f.sweep_dirs.push(sweep.1.atan2(sweep.0).to_degrees().rem_euclid(360.0).round());
+        }
         let n = (-ang.to_radians().sin(), ang.to_radians().cos());
         let mut cs_: Vec<f64> = long.iter().map(|s| (s.0 .0 + s.1 .0) / 2.0 * n.0 + (s.0 .1 + s.1 .1) / 2.0 * n.1).collect();
         cs_.sort_by(|a, b| a.total_cmp(b));
@@ -207,6 +252,8 @@ pub fn features(job: &Job) -> Features {
     f.contour_power = distinct(cp);
     f.contour_speed = distinct(cs);
     f.jump_speed = distinct(js);
+    f.top_down = if td_n > 0 { td as f64 / td_n as f64 } else { f64::NAN };
+    f.first_without_runin = first_plain * 2 > f.layers;
     f.ccw_share = if nloops > 0 { ccw as f64 / nloops as f64 } else { f64::NAN };
     f
 }
@@ -333,15 +380,21 @@ pub fn compare(c: &Job, e: &Job) -> Vec<Row> {
     rows.push(row("Schraffurwinkel ungerade Schichten", format!("{:.1}°", fc.angle_odd), format!("{:.1}°", fe.angle_odd), close(fc.angle_odd, fe.angle_odd, 0.5)));
     rows.push(row("Schraffurabstand", format!("{:.4} mm", fc.spacing), format!("{:.4} mm", fe.spacing), close(fc.spacing, fe.spacing, 0.002)));
     rows.push(row("Abstand Schraffurende – Kontur", format!("{:.3} mm", fc.hatch_gap), format!("{:.3} mm", fe.hatch_gap), close(fc.hatch_gap, fe.hatch_gap, 0.01)));
-    let lines_ok = (fc.hatch_lines as f64 - fe.hatch_lines as f64).abs() <= 0.03 * fc.hatch_lines.max(1) as f64;
+    let lines_ok = (fc.hatch_lines as f64 - fe.hatch_lines as f64).abs() <= 0.01 * fc.hatch_lines.max(1) as f64;
     rows.push(row("Schraffurlinien gesamt", fc.hatch_lines.to_string(), fe.hatch_lines.to_string(), lines_ok));
+    let dirs = |v: &[f64]| v.iter().map(|a| format!("{a:.0}°")).collect::<Vec<_>>().join(", ");
+    let same_dirs = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| ((x - y + 540.0) % 360.0 - 180.0).abs() < 1.0);
+    rows.push(row("Scanrichtung erste Linie, Schicht 0–3", dirs(&fc.scan_dirs), dirs(&fe.scan_dirs), same_dirs(&fc.scan_dirs, &fe.scan_dirs)));
+    rows.push(row("Linienfolge (Vorschub), Schicht 0–3", dirs(&fc.sweep_dirs), dirs(&fe.sweep_dirs), same_dirs(&fc.sweep_dirs, &fe.sweep_dirs)));
+    rows.push(row("Erste Linie der Schicht ohne Vorlauf", fc.first_without_runin.to_string(), fe.first_without_runin.to_string(), fc.first_without_runin == fe.first_without_runin));
+    rows.push(row("Konturen von oben (größtes Y) nach unten", format!("{:.0} % der Schichten", fc.top_down * 100.0), format!("{:.0} %", fe.top_down * 100.0), close(fc.top_down, fe.top_down, 0.05)));
     rows.push(row("Schraffur vor Kontur", fc.hatch_first.to_string(), fe.hatch_first.to_string(), fc.hatch_first == fe.hatch_first));
     rows.push(row("Leistung Schraffur", list(&fc.hatch_power), list(&fe.hatch_power), fc.hatch_power == fe.hatch_power));
     rows.push(row("Geschwindigkeit Schraffur", list(&fc.hatch_speed), list(&fe.hatch_speed), fc.hatch_speed == fe.hatch_speed));
     rows.push(row("Leistung Kontur", list(&fc.contour_power), list(&fe.contour_power), fc.contour_power == fe.contour_power));
     rows.push(row("Geschwindigkeit Kontur", list(&fc.contour_speed), list(&fe.contour_speed), fc.contour_speed == fe.contour_speed));
     rows.push(row("Geschwindigkeit Sprung", list(&fc.jump_speed), list(&fe.jump_speed), fc.jump_speed == fe.jump_speed));
-    let idle_ok = (fc.idle_moves as f64 - fe.idle_moves as f64).abs() <= 0.03 * fc.idle_moves.max(1) as f64
+    let idle_ok = (fc.idle_moves as f64 - fe.idle_moves as f64).abs() <= 0.01 * fc.idle_moves.max(1) as f64
         && (fc.idle_moves == 0 || close(fc.idle_len, fe.idle_len, 0.05));
     let fmt_idle = |f: &Features| if f.idle_moves == 0 { "keine".to_string() } else { format!("{} × {:.2} mm", f.idle_moves, f.idle_len) };
     rows.push(row("Vor-/Nachlauf ohne Laser (Schraffur, Scan-Tempo)", fmt_idle(&fc), fmt_idle(&fe), idle_ok));
@@ -370,13 +423,9 @@ mod tests {
 
     /// Differences to Central that are known and not (yet) built into the editor. The test
     /// reports them but does not fail; every other difference fails it.
-    const KNOWN: &[&str] = &[
-        // Central runs 3 mm laser-off at scan speed before and after every hatch line.
-        "Vor-/Nachlauf ohne Laser",
-        // Central moves the start of each contour from layer to layer; the editor starts in
-        // the same corner every time.
-        "Konturstart wandert",
-    ];
+    /// Central moves the hatch grid and the contour seams by random amounts every layer, so
+    /// the files can't be identical byte for byte; the test compares what follows from them.
+    const KNOWN: &[&str] = &[];
 
     #[test]
     fn central_reference() {

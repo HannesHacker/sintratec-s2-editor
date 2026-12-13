@@ -2,6 +2,12 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
+## v0.3.5
+
+- **Schraffur wie in Central:** Verglichen mit einer echten Central-Datei (Richtungstest-STL, PA12 Balanced) fährt der Editor die Schraffur jetzt genauso: Vor und nach jeder Linie 3 mm Vor- und Nachlauf ohne Laser, damit der Spiegel beim Belichten schon auf Tempo ist (neue Einstellung „Vor-/Nachlauf“ unter Schraffur). Die Scanrichtung dreht sich jede Schicht um 90° (45°, 315°, 225°, 135°), das Linienraster verschiebt sich jede Schicht ein Stück, und die letzte Linie vor dem Rand fällt weg wie in Central.
+- **Naht verteilt:** Jede Kontur beginnt von Schicht zu Schicht an einer anderen Ecke, statt immer an derselben Stelle. Die Konturen laufen von oben nach unten (größtes Y zuerst), wie in Central.
+- **Automatischer Vergleich mit Central:** Ein Test slict die Referenz-STLs in `samples/central/` und vergleicht das Ergebnis Merkmal für Merkmal mit dem Central-Export (Achsen, Maßstab, Konturmaße, Schichten, Schraffur, Tempo, Vorlauf, Naht). Weicht etwas ab, schlägt der Build fehl.
+
 ## v0.3.3
 
 - **Rückfrage bei Problemen:** Liegt ein Teil außerhalb des Bauraums oder kollidieren Teile (rot markiert), fragt der Editor vor dem Exportieren und Hochladen nach, statt den Druckjob still rauszugeben.
