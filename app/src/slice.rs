@@ -311,91 +311,48 @@ fn inside(p: P2, lp: &[P2]) -> bool {
     c
 }
 
-/// Offsets every loop into the material. Orientation is taken from nesting, not from the mesh:
-/// a loop inside an even number of other loops of its part is an outline (made counter-
-/// clockwise), otherwise a hole (made clockwise).
+/// Offsets the loops of every part `d` mm into the material with Clipper2, so the result never
+/// crosses itself: walls thinner than 2·d disappear instead of folding over, and sharp corners
+/// cannot poke out of the part. Orientation is taken from nesting, not from the mesh: a loop
+/// inside an even number of other loops of its part is an outline, otherwise a hole. Outlines
+/// come back counter-clockwise, holes clockwise, closed (last point = first point).
 fn offset_all(loops: &[(u16, Vec<P2>)], d: f64) -> Vec<(u16, Vec<P2>)> {
-    loops
-        .iter()
-        .enumerate()
-        .filter_map(|(i, (part, lp))| {
-            let depth = loops.iter().enumerate().filter(|(j, (q, other))| *j != i && q == part && inside(lp[0], other)).count();
-            let want_ccw = depth % 2 == 0;
-            let mut l = lp.clone();
-            if (area(&l) > 0.0) != want_ccw {
+    use clipper2_rust::{inflate_paths_64, simplify_paths, EndType, JoinType, Paths64, Point64};
+    const SCALE: f64 = 1e4; // 0.1 µm grid
+    let mut parts: Vec<u16> = loops.iter().map(|l| l.0).collect();
+    parts.sort();
+    parts.dedup();
+    let mut out = Vec::new();
+    for part in parts {
+        let mine: Vec<&Vec<P2>> = loops.iter().filter(|l| l.0 == part).map(|l| &l.1).collect();
+        let mut paths: Paths64 = Vec::with_capacity(mine.len());
+        for (i, lp) in mine.iter().enumerate() {
+            if lp.len() < 4 {
+                continue;
+            }
+            let depth = mine.iter().enumerate().filter(|(j, other)| *j != i && inside(lp[0], other)).count();
+            let mut l: Vec<P2> = lp[..lp.len() - 1].to_vec();
+            if (area(lp) > 0.0) != (depth % 2 == 0) {
                 l.reverse();
             }
-            offset_loop(&l, d).map(|l| (*part, l))
-        })
-        .collect()
-}
-
-/// Moves a closed loop `d` mm into the material (to the left of its direction: outer loops run
-/// counter-clockwise, holes clockwise). Loops that vanish or turn inside out are dropped.
-/// ponytail: miter offset per vertex, no self-intersection cleanup; fine for insets well below
-/// the feature size (Central uses 0.13–0.45 mm).
-pub fn offset_loop(lp: &[P2], d: f64) -> Option<Vec<P2>> {
-    let mut pts: Vec<P2> = Vec::with_capacity(lp.len());
-    for &p in lp {
-        if pts.last().is_none_or(|q: &P2| (p.0 - q.0).hypot(p.1 - q.1) > 1e-6) {
-            pts.push(p);
+            paths.push(l.iter().map(|p| Point64::new((p.0 * SCALE).round() as i64, (p.1 * SCALE).round() as i64)).collect());
         }
-    }
-    if pts.len() > 1 && (pts[0].0 - pts[pts.len() - 1].0).hypot(pts[0].1 - pts[pts.len() - 1].1) <= 1e-6 {
-        pts.pop();
-    }
-    // Drop collinear points (the cut of a triangulated face has many) and back-and-forth spikes.
-    let mut changed = true;
-    while changed && pts.len() >= 3 {
-        changed = false;
-        let mut i = 0;
-        while i < pts.len() && pts.len() >= 3 {
-            let n = pts.len();
-            let (a, b, c) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
-            let cross = (b.0 - a.0) * (c.1 - b.1) - (b.1 - a.1) * (c.0 - b.0);
-            let scale = (b.0 - a.0).hypot(b.1 - a.1) * (c.0 - b.0).hypot(c.1 - b.1);
-            if cross.abs() <= 1e-9 * scale.max(1e-12) || (b.0 - a.0).hypot(b.1 - a.1) < 1e-4 {
-                pts.remove(i);
-                changed = true;
-            } else {
-                i += 1;
+        // Drop the many collinear points of a triangulated cut (0.1 µm tolerance).
+        let paths = simplify_paths(&paths, 1.0, true);
+        let res = inflate_paths_64(&paths, -d * SCALE, JoinType::Miter, EndType::Polygon, 2.0, 0.0);
+        for path in res {
+            if path.len() < 3 {
+                continue;
             }
+            let mut lp: Vec<P2> = path.iter().map(|p| (p.x as f64 / SCALE, p.y as f64 / SCALE)).collect();
+            lp.push(lp[0]);
+            if area(&lp).abs() < 1e-6 {
+                continue;
+            }
+            out.push((part, lp));
         }
     }
-    let n = pts.len();
-    if n < 3 {
-        return None;
-    }
-    if d.abs() < 1e-9 {
-        let mut out = pts;
-        out.push(out[0]);
-        return Some(out);
-    }
-    let left = |a: P2, b: P2| {
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let l = dx.hypot(dy);
-        (-dy / l, dx / l)
-    };
-    let mut out = Vec::with_capacity(n + 1);
-    for i in 0..n {
-        let (prev, cur, next) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
-        let (n1, n2) = (left(prev, cur), left(cur, next));
-        let (mx, my) = (n1.0 + n2.0, n1.1 + n2.1);
-        let ml = mx.hypot(my);
-        let (mx, my) = if ml < 1e-9 { n1 } else { (mx / ml, my / ml) };
-        let cos = (mx * n1.0 + my * n1.1).max(0.25); // limit spikes at sharp corners
-        out.push((cur.0 + mx * d / cos, cur.1 + my * d / cos));
-    }
-    out.push(out[0]);
-    let mut closed = pts.clone();
-    closed.push(pts[0]);
-    let (a0, a1) = (area(&closed), area(&out));
-    // Into the material the signed area must fall (outer loops shrink, holes grow), and the
-    // loop must keep its orientation.
-    if a0.signum() != a1.signum() || (d > 0.0) != (a1 < a0) || a1.abs() < 1e-6 {
-        return None;
-    }
-    Some(out)
+    out
 }
 
 #[cfg(test)]
@@ -459,11 +416,42 @@ mod tests {
             }
             v
         };
-        assert!(offset_loop(&sq(0.1, true), 0.2).is_none());
-        let outer = offset_loop(&sq(5.0, true), 0.5).unwrap();
-        assert!((area(&outer) - 81.0).abs() < 1e-6);
-        // A hole (clockwise) grows when offset into the material.
-        let hole = offset_loop(&sq(2.0, false), 0.5).unwrap();
-        assert!((area(&hole) + 25.0).abs() < 1e-6);
+        assert!(offset_all(&[(0, sq(0.1, true))], 0.2).is_empty());
+        let outer = offset_all(&[(0, sq(5.0, true))], 0.5);
+        assert_eq!(outer.len(), 1);
+        assert!((area(&outer[0].1) - 81.0).abs() < 1e-3);
+        // A hole grows when offset into the material and comes back clockwise, whatever its input
+        // direction.
+        let ring = offset_all(&[(0, sq(5.0, true)), (0, sq(2.0, true))], 0.5);
+        let mut areas: Vec<f64> = ring.iter().map(|l| area(&l.1)).collect();
+        areas.sort_by(f64::total_cmp);
+        assert!((areas[0] + 25.0).abs() < 1e-3 && (areas[1] - 81.0).abs() < 1e-3, "{areas:?}");
+    }
+
+    #[test]
+    fn offset_never_leaves_the_part() {
+        // A thin sliver with a sharp tip and a 0.3 mm wide neck: the old miter offset folded over
+        // here. Every offset point must stay inside the original outline.
+        let shape = vec![(0.0, 0.0), (20.0, 0.0), (20.0, 5.0), (10.3, 5.0), (10.3, 15.0), (10.0, 15.0), (10.0, 5.0), (0.0, 5.0), (0.0, 0.0)];
+        let spike = vec![(0.0, 0.0), (30.0, 0.0), (30.0, 0.2), (0.0, 0.0)];
+        for lp in [shape, spike] {
+            for d in [0.13, 0.19, 0.25, 0.45] {
+                for (_, o) in offset_all(&[(0, lp.clone())], d) {
+                    for p in &o {
+                        assert!(inside(*p, &lp), "{p:?} outside at d={d}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_shells_of_one_part_are_filled() {
+        // Two crossing bars of the same part (a multi-body STL): the overlap must be hatched too.
+        let bar = |x0: f64, y0: f64, x1: f64, y1: f64| vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
+        let loops = vec![(0u16, bar(-10.0, -1.0, 10.0, 1.0)), (0u16, bar(-1.0, -10.0, 1.0, 10.0))];
+        let merged = offset_all(&loops, 0.1);
+        assert_eq!(merged.len(), 1, "{merged:?}");
+        assert!(merged[0].1.len() > 10);
     }
 }

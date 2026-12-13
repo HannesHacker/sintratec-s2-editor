@@ -12,6 +12,16 @@ Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automa
 - **Feinverdichtung:** Zum Schluss rutschen die Teile auf einem viermal feineren Raster (0,25 mm) nach unten und, wenn sie dadurch weiter fallen, zur Seite. Das spart im Test 9 bis 13 mm Bauhöhe.
 - **Fehlalarm Sensorfleck behoben:** Die Prüfung meldete „Teil ragt in den Sensorfleck“ bei Teilen, deren senkrechte Seitenfläche genau auf Höhe Y = 0 lag, auch wenn sie weit weg waren.
 
+## v0.3.3
+
+- **Rückfrage bei Problemen:** Liegt ein Teil außerhalb des Bauraums oder kollidieren Teile (rot markiert), fragt der Editor vor dem Exportieren und Hochladen nach, statt den Druckjob still rauszugeben.
+- **Offene STLs erkennen:** Beim Laden zählt der Editor offene Kanten. Nicht wasserdichte Teile werden orange markiert und in der Problemliste genannt, weil die Schraffur dort fehlen oder überstehen kann.
+- **Flüssiger bei großen Modellen:** Die Maße der Teile werden zwischengespeichert statt bei jedem Bild aus allen Dreiecken neu gerechnet. Die automatische Prüfung kopiert die Netze nicht mehr im Fenster-Thread, der Auswahl-Umriss und die Mausauswahl rechnen deutlich weniger.
+- **Saubere Konturen bei filigranen Teilen:** Der Versatz von Kontur und Schraffur nach innen rechnet jetzt mit der Polygon-Bibliothek Clipper2. Bei dünnen Wänden und spitzen Ecken kann der Laser dadurch nicht mehr über die Teilkante hinausfahren. Wände dünner als der doppelte Versatz bekommen dort keine Kontur bzw. Schraffur mehr, statt einer verdrehten Bahn. Überlappende Körper eines Teils (mehrere Körper in einer STL) werden zusammengefasst und auch im Überlapp schraffiert.
+- **3D-Ansicht auf der Grafikkarte:** „Vorbereiten“ zeichnet die Teile jetzt mit der GPU und Tiefenpuffer statt in Software. Jedes Netz wird einmal hochgeladen, auch große STLs mit Hunderttausenden Dreiecken werden vollständig (ohne Ausdünnen) gezeichnet und lassen sich flüssig drehen. Ohne passende Grafik fällt der Editor automatisch auf die bisherige Software-Ansicht zurück.
+- **Vorschau flüssiger:** Der Schichtstapel der 3D-Vorschau liegt als Linien auf der GPU und wird nur neu gebaut, wenn sich Schichtbereich, Farben oder Druckjob ändern. Drehen und Abspielen rechnen nur noch die oberste Schicht.
+- **Schnelleres Programm:** Das Release wird mit voller Optimierung und LTO gebaut, Slicen und Nesting laufen dadurch etwas schneller.
+
 ## v0.3.2
 
 - **Abkühlzeit mindestens 1 Stunde:** „bis Entnahme“ rechnet jetzt mit mindestens einer Stunde Abkühlen im Bauraum. Die Central-Formel (110 s je mm Bauhöhe bei PA12) ergab bei niedrigen Teilen nur wenige Minuten, in der Praxis bleiben die Teile aber mindestens eine Stunde in der Maschine. Hohe Jobs rechnen weiter nach der Formel, wenn sie länger ist.
