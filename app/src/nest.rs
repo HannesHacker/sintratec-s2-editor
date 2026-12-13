@@ -34,6 +34,8 @@ pub struct NestResult {
     pub height: f64,
     pub density: f64,
     pub tries: usize,
+    /// False when "Weiter verbessern" found nothing lower than the current layout (keep it then).
+    pub improved: bool,
     /// Sum of the part tops: tie-breaker between results of the same height (lower = more compact).
     sum_top: f64,
     /// Orientation variant chosen per part index (for the next search step).
@@ -54,6 +56,9 @@ struct Vox {
     top: f64, // rotated mesh max z − origin.z
     /// Height of the (grown) part.
     h: f64,
+    /// Index into `cols` of the column that collided last: tested first, since a blocked spot
+    /// is usually blocked by the same neighbour as the one before.
+    hint: AtomicUsize,
 }
 
 /// A part on the fine grid: its voxels and cell.
@@ -129,7 +134,46 @@ impl Grid {
         if gi + p.dims.0 > self.n || gj + p.dims.1 > self.n || gk + p.dims.2 > self.nz {
             return true;
         }
-        p.cols.iter().any(|(ci, cj, bits)| shifted_and(self.col(gi + ci, gj + cj), bits, gk))
+        self.collision(p, gi, gj, gk).is_some()
+    }
+    /// Index of a column of `p` that collides at (gi, gj, gk), the last collider tried first.
+    fn collision(&self, p: &Vox, gi: usize, gj: usize, gk: usize) -> Option<usize> {
+        let n = p.cols.len();
+        let h = p.hint.load(Ordering::Relaxed).min(n.saturating_sub(1));
+        let hit = (0..n).map(|k| (k + h) % n).find(|&k| {
+            let (ci, cj, bits) = &p.cols[k];
+            shifted_and(self.col(gi + ci, gj + cj), bits, gk)
+        });
+        if let Some(k) = hit {
+            if k != h {
+                p.hint.store(k, Ordering::Relaxed);
+            }
+        }
+        hit
+    }
+    /// Lowest free cell height in the column (gi, gj), from `from` up to `max` (inclusive):
+    /// jumps past each collision column by column instead of testing every height.
+    fn lowest_free(&self, p: &Vox, gi: usize, gj: usize, from: usize, max: usize) -> Option<usize> {
+        if gi + p.dims.0 > self.n || gj + p.dims.1 > self.n {
+            return None;
+        }
+        let max = max.min(self.nz.checked_sub(p.dims.2)?);
+        let mut k = from;
+        while k <= max {
+            match self.collision(p, gi, gj, k) {
+                None => return Some(k),
+                Some(c) => {
+                    // Climb until this column is free, then test all columns again.
+                    let (ci, cj, bits) = &p.cols[c];
+                    let col = self.col(gi + ci, gj + cj);
+                    k += 1;
+                    while k <= max && shifted_and(col, bits, k) {
+                        k += 1;
+                    }
+                }
+            }
+        }
+        None
     }
     /// How many of the four XY neighbour positions `d` cells away are blocked (by parts or the wall).
     fn contact(&self, p: &Vox, gi: usize, gj: usize, gk: usize, d: usize) -> i32 {
@@ -336,7 +380,7 @@ fn voxelize(mesh: &Mesh, rot: M3, s: &Settings, v: f64, extra: f64) -> Vox {
             .collect()
     };
     let (cols, raw) = (collect(&out), collect(&grid));
-    Vox { rot, origin, dims, cols, raw, top: hi.z - origin.z, h: hi.z - lo.z }
+    Vox { rot, origin, dims, cols, raw, top: hi.z - origin.z, h: hi.z - lo.z, hint: AtomicUsize::new(0) }
 }
 
 /// `world |= bits >> shift` (downwards along Z).
@@ -457,6 +501,13 @@ fn mutate(rng: &mut Rng, plan: &mut Plan, nvar: &[usize]) {
 /// all Z angles, improved by a parallel local search over order and orientations until the time
 /// limit, then compacted on a finer grid. None when cancelled.
 pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mut dyn FnMut(f32, String)) -> Option<NestResult> {
+    nest_from(parts, s, false, cancel, progress)
+}
+
+/// Like `nest`; with `resume` the search starts from the current layout ("Weiter verbessern"):
+/// parts keep their orientation and order (bottom to top) and the result counts as improved only
+/// if it is lower than the layout as it stands.
+pub fn nest_from(parts: &[NestPart], s: &Settings, resume: bool, cancel: &AtomicBool, progress: &mut dyn FnMut(f32, String)) -> Option<NestResult> {
     let v = s.voxel_size.max(0.1);
     let steps = ((360.0 / s.nest_angle_step.max(1.0)).round() as usize).max(1);
     let angles: Vec<f64> = (0..steps).map(|i| i as f64 * 2.0 * PI / steps as f64).collect();
@@ -549,9 +600,28 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
     by(&|i| size(i).x * size(i).y);
     // The time limit counts from here: voxelizing has to happen anyway (and is slow in debug builds).
     let start = Instant::now();
-    let deadline = start + Duration::from_secs_f64(s.nest_time_limit.max(0.5));
+    let limit = s.nest_time_limit.max(0.5);
+    let deadline = start + Duration::from_secs_f64(limit);
     let none: Vec<Option<u16>> = vec![None; parts.len()];
-    let first_plan = Plan { order: orders[0].clone(), force: none.clone() };
+    let shape_z = |p: &NestPart| {
+        let (lo, hi) = placed_shape(&p.mesh, &p.rot, s).bounds();
+        (p.pos.z + lo.z, p.pos.z + hi.z)
+    };
+    let mut cur_height = f64::MAX;
+    let first_plan = if resume {
+        cur_height = parts.iter().map(|p| shape_z(p).1).fold(0.0, f64::max);
+        let mut order = movable.clone();
+        let bottom: Vec<f64> = parts.iter().map(|p| shape_z(p).0).collect();
+        order.sort_by(|&a, &b| bottom[a].total_cmp(&bottom[b]));
+        let mut force = none.clone();
+        for &i in &movable {
+            let k = rot_key(parts[i].def, &parts[i].rot);
+            force[i] = cache[&k].iter().position(|vx| rot_key(parts[i].def, &vx.rot) == k).map(|n| n as u16);
+        }
+        Plan { order, force }
+    } else {
+        Plan { order: orders[0].clone(), force: none.clone() }
+    };
     // The first pass uses all cores per part, so even a full volume is placed quickly.
     let first = run_once(parts, &first_plan, &cache, &base_grid, s, cancel, deadline, true, &mut |f| {
         progress(0.3 + 0.4 * f, "Erste Platzierung".into());
@@ -579,8 +649,8 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
                         let b = best.lock().unwrap();
                         (b.0, b.1.clone())
                     };
-                    // Workers 0.. first try the other start orders.
-                    if let Some(o) = orders.get(w + 1) {
+                    // Workers 0.. first try the other start orders (not when continuing a layout).
+                    if let Some(o) = orders.get(w + 1).filter(|_| !resume) {
                         let plan = Plan { order: o.clone(), force: none.clone() };
                         let Some(r) = run_once(parts, &plan, cache, base_grid, s, cancel, deadline, false, &mut |_| {}) else { return };
                         tries.fetch_add(1, Ordering::Relaxed);
@@ -602,7 +672,8 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
                         tries.fetch_add(1, Ordering::Relaxed);
                         let sc = score(&r);
                         let plan = Plan { force: r.variant.clone(), ..plan };
-                        // Accept equal results too, so the search can wander across plateaus.
+                        // Hill climbing: better or equal is taken. (Simulated annealing, which also takes
+                        // worse layouts early on, was tested and gave no lower build heights.)
                         if sc <= cur.0 {
                             cur = (sc, plan.clone());
                         }
@@ -635,6 +706,7 @@ pub fn nest(parts: &[NestPart], s: &Settings, cancel: &AtomicBool, progress: &mu
     res.tries = tries.load(Ordering::Relaxed);
     progress(0.95, format!("Verdichten (Bauhöhe {:.1} mm)", res.height));
     compact(parts, &mut res, s, cancel)?;
+    res.improved = !resume || (res.unplaced.is_empty() && res.height < cur_height - 0.05);
     Some(res)
 }
 
@@ -684,21 +756,15 @@ fn best_spot(g: &Grid, vx: &Vox, step: usize, mut limit: Option<Spot>, shared: O
             if vx.dims.2 > lim_top {
                 return best;
             }
-            for gk in 0..=g.nz - vx.dims.2 {
+            if let Some(gk) = g.lowest_free(vx, gi, gj, 0, lim_top.saturating_sub(vx.dims.2)) {
                 let top = gk + vx.dims.2;
-                if top > lim_top {
-                    break;
-                }
-                if !g.overlaps(vx, gi, gj, gk) {
-                    let spot = (top, -g.contact(vx, gi, gj, gk, step), (d2 * 4.0) as i64, gi, gj, gk);
-                    if limit.is_none_or(|b| spot < b) {
-                        limit = Some(spot);
-                        best = Some(spot);
-                        if let Some(a) = shared {
-                            a.fetch_min(top, Ordering::Relaxed);
-                        }
+                let spot = (top, -g.contact(vx, gi, gj, gk, step), (d2 * 4.0) as i64, gi, gj, gk);
+                if limit.is_none_or(|b| spot < b) {
+                    limit = Some(spot);
+                    best = Some(spot);
+                    if let Some(a) = shared {
+                        a.fetch_min(top, Ordering::Relaxed);
                     }
-                    break;
                 }
             }
         }
@@ -1216,6 +1282,26 @@ mod scaled {
 
     /// The shrink compensation grows parts in place (after rotation, from the bottom up), as the
     /// slicer and the check do. Rotated L shapes must still keep the part gap afterwards.
+    #[test]
+    fn resume_only_reports_lower_layouts() {
+        let cube = Arc::new(crate::geom::cube(20.0).centered());
+        // A tower of three cubes: continuing from it must bring them down to the floor.
+        let parts: Vec<NestPart> = (0..3)
+            .map(|i| NestPart { id: i, def: 0, mesh: cube.clone(), rot: M3::IDENTITY, pos: v3(0.0, 0.0, 15.0 + 30.0 * i as f64), locked: false })
+            .collect();
+        let mut s = Settings::default();
+        s.nest_time_limit = 5.0;
+        s.nest_angle_step = 90.0;
+        let cancel = AtomicBool::new(false);
+        let r = nest_from(&parts, &s, true, &cancel, &mut |_, _| {}).unwrap();
+        assert!(r.improved && r.unplaced.is_empty());
+        assert!(r.height < 3.0 + 20.0 + 2.0, "height {}", r.height);
+        // From that layout nothing lower exists.
+        let parts: Vec<NestPart> = r.placed.iter().map(|p| NestPart { id: p.id, def: 0, mesh: cube.clone(), rot: p.rot, pos: p.pos, locked: false }).collect();
+        let r2 = nest_from(&parts, &s, true, &cancel, &mut |_, _| {}).unwrap();
+        assert!(!r2.improved, "height {} -> {}", r.height, r2.height);
+    }
+
     #[test]
     fn grown_parts_keep_the_gap() {
         let bar = |x: f64, y: f64, z: f64, at: V3| crate::geom::cube(1.0).centered().transformed(&M3([[x, 0.0, 0.0], [0.0, y, 0.0], [0.0, 0.0, z]]), at);

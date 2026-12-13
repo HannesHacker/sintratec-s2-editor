@@ -37,7 +37,10 @@ impl Editor {
                             self.start_orient(ctx);
                         }
                         if ui.add_enabled_ui(idle, |ui| theme::icon_button(ui, "🧩", false, "Nesting / Anordnen (A)")).inner.clicked() {
-                            self.start_nest(ctx);
+                            self.start_nest(ctx, false);
+                        }
+                        if ui.add_enabled_ui(idle, |ui| theme::icon_button(ui, "🔁", false, "Weiter verbessern – vom aktuellen Stand aus weitersuchen (Umschalt+A)")).inner.clicked() {
+                            self.start_nest(ctx, true);
                         }
                         let qty_open = self.qty.is_some();
                         if ui.add_enabled_ui(idle, |ui| theme::icon_button(ui, "🔢", qty_open, "Menge (Q) – feste Anzahl oder Bauraum füllen")).inner.clicked() {
