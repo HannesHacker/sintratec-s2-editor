@@ -515,7 +515,7 @@ impl Editor {
                     ui.add(egui::ProgressBar::new(dens as f32).desired_width(100.0).text(format!("{:.1} %", dens * 100.0)));
                     ui.end_row();
                     ui.label(egui::RichText::new("⏱").color(theme::ACCENT));
-                    ui.label(egui::RichText::new("Druckzeit").color(p.muted)).on_hover_text("Maschine belegt: Aufheizen, Heißbett, Teile-Schichten und Isolierschichten oben. Berechnet wie in Central.");
+                    ui.label(egui::RichText::new("Druckzeit").color(p.muted)).on_hover_text("Maschine belegt: Aufheizen, Heißbett, Teile-Schichten und Isolierschichten oben. Berechnet wie in Central, abgeglichen mit dem ersten Testdruck (Aufheizen ca. 1 h 15).");
                     ui.label(egui::RichText::new(format!("≈ {}", hms(t))).font(theme::bold(13.0)));
                     ui.end_row();
                     ui.label(egui::RichText::new("❄").color(theme::ACCENT));
