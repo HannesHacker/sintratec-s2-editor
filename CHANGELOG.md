@@ -2,6 +2,10 @@
 
 Jede Version bekommt hier einen Abschnitt `## vX.Y.Z`. Der Text erscheint automatisch im GitHub-Release und im Editor unter „Was ist neu?“.
 
+## v0.3.8
+
+- **Druckzeit passt zum echten Drucker:** Beim ersten Testdruck (51 Schichten, 5,1 mm) brauchte der S2 3 h 03 min, der Editor hatte wie Central 2 h 23 min geschätzt. Das Aufheizen dauerte ca. 1 h 15 statt 59 min, Schichten und Deckschichten ca. 1 h 48 statt 1 h 24. Beide Teile der Schätzung sind jetzt entsprechend korrigiert (Aufheizen × 1,26, Druck × 1,29). Für denselben Job zeigt der Editor jetzt 3 h 03 min. Nach einem höheren Druck lässt sich noch genauer trennen, ob die Mehrzeit an den Schichten oder an den Deckschichten liegt.
+
 ## v0.3.7
 
 - **Nesting probiert mehr in derselben Zeit:** Der Überlappungstest merkt sich, welches Nachbarteil zuletzt im Weg war, und springt über besetzte Bereiche hinweg. Im Test (60 Teile, 30 s) schafft das Nesting dadurch 2,5- bis 5-mal so viele Versuche, bei „nur Z“ sinkt die Bauhöhe von 137,7 auf 132–133 mm. Die Rechenzeit bleibt beim eingestellten Zeitlimit.
